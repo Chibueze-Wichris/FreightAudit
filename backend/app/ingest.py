@@ -75,13 +75,18 @@ for _field, _aliases in {
         "fuel_rate", "fuel_index",
     ],
     "lane": ["lane", "route", "origin_destination", "service"],
+    "miles": [
+        "miles", "mileage", "distance", "miles_travelled", "miles_traveled",
+        "trip_miles", "route_miles", "miles_hauled",
+    ],
 }.items():
     for _alias in _aliases:
         ALIASES[_alias] = _field
 
-NUMERIC_FIELDS = ("billed_total", "linehaul", "fuel_amount", "fuel_percent")
+NUMERIC_FIELDS = ("billed_total", "linehaul", "fuel_amount", "fuel_percent", "miles")
 DEFAULTS: dict[str, Any] = {
     "linehaul": 0.0,
+    "miles": 0.0,
     "fuel_amount": 0.0,
     "fuel_percent": 0.0,
     "lane": "",
@@ -501,7 +506,9 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
         )
 
     invoice: dict[str, Any] = {}
-    warnings: list[str] = []
+    # Warnings the reader already knows about (a carrier inferred from the
+    # payment recipient, a linehaul derived from the line items).
+    warnings: list[str] = [str(note)[:300] for note in (raw.get("_warnings") or [])]
 
     billed = parse_amount(mapped.get("billed_total"))
     if billed is None:
@@ -546,7 +553,7 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
                 f"read as {parsed_date}. Confirm before disputing."
             )
 
-    for field_name in ("linehaul", "fuel_amount", "fuel_percent"):
+    for field_name in ("linehaul", "fuel_amount", "fuel_percent", "miles"):
         if field_name not in mapped:
             invoice[field_name] = DEFAULTS[field_name]
             continue

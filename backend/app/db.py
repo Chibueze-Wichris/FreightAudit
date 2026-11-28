@@ -13,6 +13,7 @@ class Base(DeclarativeBase): pass
 # unless it is added explicitly.
 _ADDED_COLUMNS = (
     ("invoices", "notes", "TEXT"),
+    ("invoices", "miles", "REAL"),
 )
 
 

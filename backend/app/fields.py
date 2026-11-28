@@ -250,3 +250,31 @@ def header_key(value) -> str:
     text = cell_text(value).lower()
     text = re.sub(r"[^a-z0-9]+", "_", text)
     return text.strip("_")
+
+
+def split_label(text) -> tuple[str | None, str | None]:
+    """Split a cell that carries a label, and sometimes its value too.
+
+    Returns `(label, inline_value)`:
+
+    * "INVOICE DATE:"      -> ("INVOICE DATE", None) -- the value is beside it
+    * "Recipient Name: X"  -> ("Recipient Name", "X") -- the value is inside it
+    * "Invoice No"         -> (None, None) -- a plain label cell
+    * "789 Pine Avenue"    -> (None, None) -- not a label at all
+
+    A colon that is not a label separator ("12:30") is left alone: the label
+    part must still read as words.
+    """
+    if not text:
+        return None, None
+    stripped = text.strip()
+    if stripped.endswith(":"):
+        label = stripped[:-1].strip()
+        return (label or None), None
+    if ":" in stripped:
+        label, _, value = stripped.partition(":")
+        label = label.strip()
+        value = value.strip()
+        if label and re.search(r"[A-Za-z]{2,}", label):
+            return label, (value or None)
+    return None, None

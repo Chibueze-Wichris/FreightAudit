@@ -12,7 +12,9 @@ A file is read as either a **flat table** (header row plus invoice rows) or a **
 - Deterministic duplicate exact invoice fingerprint check and fuel amount reconciliation against approved percentage, rounded to cents.
 - Finding review states and evidence-bearing dispute PDF draft download.
 - Text-based invoice PDFs: field extraction requires `OPENROUTER_API_KEY` or `GEMINI_API_KEY`. Scanned/image PDFs are rejected with an explicit message; OCR is not implemented.
-- Visual Excel invoice templates (title block, metadata, line items, totals) are read as one invoice per block, not one row per line item. The issuer is found by the labels templates actually use (`Company Name`, `Carrier`, `Vendor`, …) or, failing that, from the name typed in the issuer block.
+- Visual Excel invoice templates (title block, metadata, line items, totals) are read as one invoice per block, not one row per line item. The issuer is found by the labels templates actually use (`Company Name`, `Carrier`, `Vendor`, …) or, failing that, from the party the invoice pays. A carrier inferred that way is flagged for confirmation, because a wrong carrier matches the wrong contract.
+- A line-item table is read through its own header row, so the description and the amount come from the right columns, and a metadata row stays metadata even when the sheet repeats the total beside the date.
+- Published fuel surcharge tariffs are read locally: the tariff number, its effective date, the rate, the carriers it covers, and whether the rate is per mile or a percentage. A per-mile tariff is never proposed as a percentage, and the fuel rule follows the approved terms.
 - Formula totals are calculated locally (`=B13*C13`, `=SUM(D13:D14)`, cell references, `SUM`/`MIN`/`MAX`/`AVERAGE`), so a template that was generated rather than filled in by hand does not have to be re-saved in Excel first. A formula outside that subset is reported by cell reference, never guessed at.
 - A metadata row is never a charge: a phone number, address, or account number in the issuer block cannot be summed into a billed total.
 - Ambiguous dates are read day-first and flagged for review.
@@ -34,9 +36,13 @@ For lightweight tests, run from `backend`: `pip install -r requirements.txt pyte
 In the app, register the single-user workspace, open **Contracts**, enter `Northstar Freight` as the carrier and upload `examples/northstar-sample-rate-sheet.pdf`. Verify the proposed 20% rate and approve it. Then go to **Audits** and preview/confirm `examples/demo-invoices.csv`. It should show a fuel variance and a possible duplicate; both records are intentionally synthetic.
 
 ## Ingestion fixtures
-`examples/demo-invoices.csv` is a flat table. `examples/visual-invoice-template.csv` is a visual template (title block, metadata, line items, totals) that exercises the document reader. Upload both to see the two paths; the preview panel shows which reader was used and why.
+`examples/demo-invoices.csv` is a flat table. `examples/visual-invoice-template.csv` is a visual template (title block, metadata, line items, totals) that exercises the document reader. `examples/someka-invoice-export.csv` is a real template export — two party blocks side by side, a discount and a VAT rate, and a total that only reconciles if you apply both. `examples/fuel-surcharge-tariff-93000.pdf` is a published fuel surcharge tariff.
 
-The visual template should read as **one** invoice: `FR-2026-0042`, Northstar Freight, 2026-11-14, $1,350.00, with $1,000.00 linehaul and $250.00 fuel.
+Upload the flat CSV and the template export to see the two paths; the preview panel shows which reader was used and why.
+
+The template export should read as **one** invoice: `INV-2023-008`, Swift Logistics, 2023-07-15, $2,116.13, with $2,025.00 of freight lines. The carrier is read from the payment recipient, and the preview asks you to confirm it.
+
+The tariff should propose its own terms — tariff 93000, effective 2026-03-26, USD$0.0060 per mile plus a flat fee per carload — rather than a percentage of the linehaul.
 
 ## Import CSV example
 ```csv

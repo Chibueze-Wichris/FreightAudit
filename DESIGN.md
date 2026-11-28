@@ -16,7 +16,10 @@ See `REFERENCE.md`; all UI color values derive from that baseline. Type sizes: 2
 - **No fabricated values.** A row is emitted only if `billed_total > 0`, and both `reference` and `carrier` were read from the file. Missing values are never defaulted to the file name, "Unknown Carrier", or today's date.
 - **Shapes, not assumptions.** A sheet is classified as a flat table (header row plus invoice rows) or a document (title/metadata block, line items, totals). A visual template is one invoice, not one row per line item.
 - **Numbers are re-derived.** Every amount passes through `fields.parse_amount` / `parse_percent` / `parse_date`; an AI reply is validated by the same code, so a hallucinated total cannot reach the preview.
-- **Failures are typed and actionable.** Issues carry `code`, `field`, `row`, `blocking`, and `hints`. An unreadable file is a 4xx that explains itself; a workbook whose totals are formula-only says so.
+- **A formula is a value.** A template that computes its own totals (`=B13*C13`, `=SUM(D13:D14)`) is calculated here, so the file does not have to be opened and re-saved in Excel first. A formula outside that subset is reported as such, never guessed at.
+- **A metadata row is never a charge.** "Company Phone | +234 800 000 0000" is a pair, not a line item. Rows are classified before any amount is read.
+- **Failures are typed, scoped, and actionable.** Issues carry `code`, `field`, `row`, `blocking`, `scope`, and `hints`. Scope `file` is about the file; scope `row` is about one row that was dropped. An unreadable file is a 4xx that explains itself, and a usable preview never shows a file-level problem.
+- **A missing linehaul is said out loud.** An invoice with a total but no linehaul is flagged `unverifiable_fuel` and the note is carried into the audit, so it cannot be mistaken for a clean result.
 - **Ambiguity is surfaced, not guessed.** A day/month-ambiguous date is parsed day-first and flagged in `warnings` beside the row.
 - **Duplicate keys are stable.** Fingerprint = carrier + reference + total, plus date only when a date was read.
 - **AI is an adapter.** `llm.ai_extractor()` is consulted only after local reading fails, and `DISABLE_AI=1` removes it entirely.
@@ -30,6 +33,8 @@ See `REFERENCE.md`; all UI color values derive from that baseline. Type sizes: 2
 - Decisions to resolve with real fixtures: rate-sheet formats, fuel index source and exact effective-date conventions, duplicate-key policy, accessorial clauses, role model, retention policy, and deployment storage.
 
 ## Decision log
+- 2026-11-28: Visual invoice templates are read locally, in full. Three changes: the carrier label table now covers how templates actually name the issuer ("Company Name", "Company Details", "Shipper", "Vendor Company"), with an issuer-block fallback for a name typed without a label; a formula total is *calculated* here rather than requiring a re-save in Excel; and a metadata row is never a charge (a phone number in the issuer block used to be summed into the billed total). The AI adapter no longer replaces a row the local reader read and rejected.
+- 2026-11-28: Issues are scoped. A problem with one row is reported against that row; a problem with the file is reported against the file. A preview can no longer show a usable invoice and announce "1 problem reading this file" at the same time.
 - 2026-11-28: Ingestion rewritten around `ingest.py` (see contract above). Root cause of the "Unknown Carrier / $0.00 / 6 identical rows" preview: a visual Excel template was read as if row 1 were a header row, then missing fields were defaulted. Rows can no longer be fabricated.
 - 2026-11-23: MVP agreed as audit + editable dispute PDF; no claim sending/tracking.
 - 2026-11-23: deterministic duplicate and fuel checks first; nuanced accessorial rules deferred.

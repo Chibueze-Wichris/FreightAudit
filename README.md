@@ -12,8 +12,11 @@ A file is read as either a **flat table** (header row plus invoice rows) or a **
 - Deterministic duplicate exact invoice fingerprint check and fuel amount reconciliation against approved percentage, rounded to cents.
 - Finding review states and evidence-bearing dispute PDF draft download.
 - Text-based invoice PDFs: field extraction requires `OPENROUTER_API_KEY` or `GEMINI_API_KEY`. Scanned/image PDFs are rejected with an explicit message; OCR is not implemented.
-- Visual Excel invoice templates (title block, metadata, line items, totals) are read as one invoice per block, not one row per line item.
-- Ambiguous dates are read day-first and flagged for review; formula-only workbooks explain that their totals need re-saving in Excel.
+- Visual Excel invoice templates (title block, metadata, line items, totals) are read as one invoice per block, not one row per line item. The issuer is found by the labels templates actually use (`Company Name`, `Carrier`, `Vendor`, …) or, failing that, from the name typed in the issuer block.
+- Formula totals are calculated locally (`=B13*C13`, `=SUM(D13:D14)`, cell references, `SUM`/`MIN`/`MAX`/`AVERAGE`), so a template that was generated rather than filled in by hand does not have to be re-saved in Excel first. A formula outside that subset is reported by cell reference, never guessed at.
+- A metadata row is never a charge: a phone number, address, or account number in the issuer block cannot be summed into a billed total.
+- Ambiguous dates are read day-first and flagged for review.
+- Problems are scoped: a row that could not be read is reported against that row, and a file-level problem is reported against the file. An invoice with a total but no linehaul is flagged `unverifiable_fuel`, so it cannot be mistaken for a clean audit.
 - Editable dispute text can be exported as PDF; claims are not sent. No accessorial, date-tier, fuel-index lookup, or multi-tenant isolation.
 
 ## Run locally (PostgreSQL)

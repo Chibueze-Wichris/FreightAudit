@@ -26,12 +26,13 @@ from sqlalchemy.orm import Session
 
 from . import models as m
 from .audit import audit_invoice, cents
-from .db import Base, SessionLocal, engine
+from .db import Base, SessionLocal, engine, ensure_columns
 from .fields import carrier_key
 from .ingest import MAX_BYTES, parse_upload
 from .ingest_errors import IngestIssue
 
 Base.metadata.create_all(bind=engine)
+ensure_columns()
 app = FastAPI(title="FreightAudit AI", version="0.2.0")
 DEFAULT_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
 origins = [o.strip() for o in os.getenv("CORS_ORIGINS", DEFAULT_ORIGINS).split(",") if o.strip()]
@@ -290,6 +291,9 @@ def run_audit(req: AuditRequest, s: Session = Depends(db), user: m.User = Depend
             file_name=req.file_name,
             source_page=_page_number(row.get("source_page")),
             fingerprint=str(row["fingerprint"]),
+            # Carry the preview's own notes forward: an invoice whose fuel
+            # surcharge could not be checked must not look like a clean audit.
+            notes=[str(note)[:300] for note in (row.get("warnings") or [])][:10],
         )
         prior = {
             inv.fingerprint
@@ -342,6 +346,7 @@ def list_audits(s: Session = Depends(db), user: m.User = Depends(actor)):
                 "invoice_date": invoice.invoice_date,
                 "billed_total": invoice.billed_total,
                 "file_name": invoice.file_name,
+                "notes": invoice.notes or [],
                 "findings": [finding_out(f, invoice) for f in findings],
             }
         )

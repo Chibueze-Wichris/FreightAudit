@@ -96,20 +96,42 @@ def test_unsupported_extension_is_rejected_by_type():
         parse_upload("rates.docx", b"whatever")
 
 
-def test_formula_only_workbook_explains_itself(monkeypatch):
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.setattr(llm, "_get_free_openrouter_models", lambda: [])
-
+def _formula_workbook(total_formula: str) -> bytes:
     workbook = Workbook()
     sheet = workbook.active
     sheet["A1"], sheet["B1"] = "Invoice #", "FR-9"
     sheet["A2"], sheet["B2"] = "Carrier", "Northstar Freight"
-    sheet["A4"], sheet["B4"] = "Total", "=1000+250"  # no cached value on write
+    sheet["A4"], sheet["B4"] = "Total", total_formula  # no cached value on write
     buffer = io.BytesIO()
     workbook.save(buffer)
+    return buffer.getvalue()
 
-    result = parse_upload("formulas.xlsx", buffer.getvalue())
+
+def test_formula_only_workbook_is_calculated_locally(monkeypatch):
+    """A template that computes its own totals must still be readable.
+
+    The file was never opened in Excel, so it holds a formula and no cached
+    result. The total used to be missing entirely; now it is calculated here.
+    """
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(llm, "_get_free_openrouter_models", lambda: [])
+
+    result = parse_upload("formulas.xlsx", _formula_workbook("=1000+250"))
+
+    assert [r["billed_total"] for r in result.invoices] == [1250.0]
+    assert result.engine == "document"
+    assert not result.blocking_issues
+    assert any("formula" in note.lower() for note in result.notes)
+
+
+def test_unreadable_formula_totals_still_explain_themselves(monkeypatch):
+    """A formula outside the supported subset is reported, never guessed at."""
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(llm, "_get_free_openrouter_models", lambda: [])
+
+    result = parse_upload("formulas.xlsx", _formula_workbook('=VLOOKUP(A1,Sheet2!A:B,2,FALSE)'))
 
     assert result.invoices == []
     assert result.blocking_issues

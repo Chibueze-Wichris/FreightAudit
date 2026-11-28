@@ -1,0 +1,17 @@
+FREIGHT INVOICE,,,,
+Someka-style visual template — synthetic fixture for FreightAudit AI,,,,
+,,,,
+Invoice No.,FR-2026-0042,,,
+Invoice Date,2026-11-14,,,
+Carrier,Northstar Freight,,,
+Bill To,Example Shipper Ltd,,,
+,,,,
+Description,Qty,Unit Price,Amount,Notes
+Linehaul ABJ-LAG,1,1000.00,1000.00,1 trailer
+Fuel surcharge 25%,1,250.00,250.00,per approved tariff
+Loading,1,75.00,75.00,dock
+Documentation,1,25.00,25.00,,
+,,,,
+Subtotal,,,1350.00,
+Discount,,,0.00,
+Total,,,1350.00,

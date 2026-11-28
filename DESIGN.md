@@ -10,15 +10,27 @@ See `REFERENCE.md`; all UI color values derive from that baseline. Type sizes: 2
 - **Upload flow:** accepted formats and size stated; visible parse/validation errors; preview extracted fields before audit.
 - **Destructive/financial actions:** explicit confirmation; no sending or payment hold in MVP.
 
+## Invoice ingestion contract
+`backend/app/ingest.py` is the only entry point for uploaded documents. It returns rows or a typed reason, never both halves of a lie.
+
+- **No fabricated values.** A row is emitted only if `billed_total > 0`, and both `reference` and `carrier` were read from the file. Missing values are never defaulted to the file name, "Unknown Carrier", or today's date.
+- **Shapes, not assumptions.** A sheet is classified as a flat table (header row plus invoice rows) or a document (title/metadata block, line items, totals). A visual template is one invoice, not one row per line item.
+- **Numbers are re-derived.** Every amount passes through `fields.parse_amount` / `parse_percent` / `parse_date`; an AI reply is validated by the same code, so a hallucinated total cannot reach the preview.
+- **Failures are typed and actionable.** Issues carry `code`, `field`, `row`, `blocking`, and `hints`. An unreadable file is a 4xx that explains itself; a workbook whose totals are formula-only says so.
+- **Ambiguity is surfaced, not guessed.** A day/month-ambiguous date is parsed day-first and flagged in `warnings` beside the row.
+- **Duplicate keys are stable.** Fingerprint = carrier + reference + total, plus date only when a date was read.
+- **AI is an adapter.** `llm.ai_extractor()` is consulted only after local reading fails, and `DISABLE_AI=1` removes it entirely.
+
 ## Engineering decisions
 - Next.js App Router frontend; FastAPI backend; SQLAlchemy persistence with PostgreSQL in deployment and SQLite for local tests.
 - One external audit interface accepts normalized invoice and approved contract terms and returns findings with deterministic evidence. Rule implementations are pure functions; persistence, parsing, and PDF generation are adapters behind separate modules.
-- Uploads are local-only and not sent to hosted AI. Text PDFs only initially; scanned/image PDFs fail clearly rather than silently inventing data.
+- Uploads are parsed locally. The optional AI adapter receives extracted *text* only when a local reader finds nothing, and never for the deterministic CSV/XLSX path; `DISABLE_AI=1` disables it. Scanned/image PDFs fail clearly rather than silently inventing data.
 - Invoice ingestion is preview-then-confirm. Contract extraction is proposed, not active, until a human approves terms.
 - Auth is single-workspace email/password; secrets are environment variables. No default credentials.
 - Decisions to resolve with real fixtures: rate-sheet formats, fuel index source and exact effective-date conventions, duplicate-key policy, accessorial clauses, role model, retention policy, and deployment storage.
 
 ## Decision log
+- 2026-11-28: Ingestion rewritten around `ingest.py` (see contract above). Root cause of the "Unknown Carrier / $0.00 / 6 identical rows" preview: a visual Excel template was read as if row 1 were a header row, then missing fields were defaulted. Rows can no longer be fabricated.
 - 2026-11-23: MVP agreed as audit + editable dispute PDF; no claim sending/tracking.
 - 2026-11-23: deterministic duplicate and fuel checks first; nuanced accessorial rules deferred.
 - 2026-11-23: local-only document processing; CSV/XLSX and text PDFs first; scanned OCR deferred.

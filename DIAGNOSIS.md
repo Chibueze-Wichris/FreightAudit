@@ -1,4 +1,378 @@
-# Diagnosis: the invoice preview that showed six identical $0.00 rows
+# Diagnosis: the invoice preview that could not read a freight invoice template
+
+Three rounds, one file name. All three are recorded here, because each was only visible
+after the one before it was fixed.
+
+* **Round 1** — six identical `$0.00` rows with `Unknown Carrier`.
+* **Round 2** — the same file came back as an AI read: the right reference, carrier, date and
+  total, but no linehaul, no fuel, and a blocking "missing carrier" beside a usable invoice.
+* **Round 3** — the real samples. The invoice export was read, and it was read **wrong**: the
+  carrier came back as the *customer*, the invoice date was empty, and the line items were
+  labelled with their unit names. The rate sheet produced no proposal at all.
+
+---
+
+# Part 1 — Round 3 (current): the real samples
+
+**Symptom** — given the actual files, the invoice export was read and read wrong:
+
+```
+reference            INV-2023-008      correct
+carrier              ABC Corporation   WRONG -- that is the customer
+invoice_date         (empty)           WRONG -- the sheet says July 15, 2023
+billed_total         2116.13           correct
+linehaul             1425.00           WRONG -- and not from the sheet
+```
+
+and the rate sheet produced nothing at all:
+
+```
+proposed terms: {'review_required': True, 'method': 'none'}
+```
+
+## 1. What was actually wrong
+
+### 6.1 The carrier was read as the customer
+
+The export has two party blocks side by side:
+
+```
+ABC Corporation        Joe Black
+789 Pine Avenue        Swift Logistics
+www.abccorp.com        456 Elm Street
+info@abccorp.com       www.swiftlogistics.com
+```
+
+Neither is labelled. The reader took the first company-shaped name it found, which was the
+customer. That is the worst possible failure here: a wrong carrier matches the wrong contract
+and suppresses the right one.
+
+The document does say who is being paid -- `Recipient Name: Swift Logistics` in the payment
+details, and the issuer's own contact block repeats the name. So the carrier *is* readable;
+the reader was looking in the wrong place.
+
+### 6.2 The invoice date was in a row that also held the total
+
+```
+INVOICE DATE: | July 15, 2023 | $2,116.13
+```
+
+The reader classified rows by whether they contained a number. This row does, so it was
+treated as a line item -- which is also why the total appeared twice in the sheet's own
+arithmetic. A row must be classified by its **label**, not by its numbers.
+
+### 6.3 The line items were labelled with their units
+
+```
+QTY | UNIT   | CODE   | DESCRIPTION          | UNIT PRICE | TOTAL
+2   | Pallets | FR001  | Domestic Shipping    | 150.00     | 300.00
+```
+
+The reader took the first cell with letters -- "Pallets" -- as the charge's name, and
+"Oversized Cargo" was dropped entirely because "Containers" in the same row looked like an
+accessorial. The item table's **header row** says which column describes the item and which
+holds the money; the reader was ignoring it.
+
+### 6.4 The rate sheet was read by a rule that only knows percentages
+
+`_propose_terms` looked for "fuel ... N%". Tariff 93000 has no percentage at all: it charges
+a **mileage-based surcharge per mile plus a flat fee per carload**, keyed to a fuel price
+band, from a date. The proposal came back empty, and an empty proposal is indistinguishable
+from a rate sheet the reader simply does not understand.
+
+The approved-terms model already had `fuel_per_mile` and `flat_fee`; nothing produced them,
+and the audit rule only knew about `fuel_percent`.
+
+## 2. The fix
+
+### 7.1 Who is billing? (`app/parties.py`)
+
+A new module answers one question and returns its evidence. It finds the party blocks,
+scores them, and refuses to answer when the evidence is absent or contradictory:
+
+| Evidence | Weight |
+|---|---|
+| named as the payment recipient | +4 |
+| named as the party being billed | -4 |
+| the block publishes that party's own web address | +2 |
+| the block has an address | +1 |
+| the block has a contact person | +1 |
+
+A carrier is only returned when the best score clears a threshold and beats the runner-up.
+For the sample: Swift Logistics 7, ABC Corporation 3 -- Swift Logistics, on the evidence of
+being the payee. **The preview then says so**: *"The carrier was identified from the
+document: named as the payment recipient (Swift Logistics). Confirm it is the party being
+billed."* The tool shows its working and the human confirms.
+
+### 7.2 Rows are classified by label
+
+* A metadata row stays metadata even when the sheet repeats a total beside it.
+* A totals row is a row whose label names a total.
+* The item table is a **region**: the rows between the item header and the totals block.
+  Everything outside it is metadata, a total, or the party's own business.
+* A percentage is a rate: `Discount Rate | 5.0%` and `VAT Rate | 10%` are never charges.
+* The item header names the description column and the amount column, so
+  "Domestic Shipping" is the charge and 300.00 is its money.
+
+### 7.3 The linehaul, and the sheet's own arithmetic
+
+The invoice names no linehaul, so the reader derives one: the freight charges, minus the fuel
+surcharge, minus the accessorials that sit on top of freight. It says so in the row warnings.
+
+The sample's numbers now reconcile exactly, and the reader can prove it: items $2,025.00,
+less the 5.0% discount = $1,923.75 (the sheet's subtotal), plus 10% VAT = **$2,116.13**.
+The earlier AI read of this same invoice reported $2,116.12 -- a rounding error, caught by
+checking the arithmetic rather than trusting the read.
+
+### 7.4 Rate sheets are read, and the rule follows them
+
+`app/contracts.py` reads a published tariff locally: the tariff number, the effective date,
+the index price and its threshold, the rate band, and the carriers the tariff is issued for.
+Tariff 93000 now proposes itself:
+
+```json
+{"fuel_percent": null, "fuel_per_mile": 0.006, "flat_fee": 0,
+ "fuel_index": "HDF Average Price", "fuel_index_threshold": 2.3,
+ "effective_date": "2026-03-26", "issued_date": "2026-03-06",
+ "tariff_id": "93000", "applies_to": ["CBNS", "GEXR", "HCRY", "OVR", "QGRY", "RDR", "SLQ", "SLR", "SOR"]}
+```
+
+`fuel_percent` is null because the tariff does not state a percentage. The audit rule then
+follows the approved terms: a percentage contract checks the linehaul, a per-mile contract
+checks the miles, and neither falls back to the other.
+
+### 7.5 A rule that cannot run is reported
+
+`audit.unchecked_rules` answers the question "was this invoice checked?":
+
+* the approved terms took effect on 2026-03-26 and the invoice is dated 2023-07-15 -- *no
+  approved terms were in force for it*;
+* the terms charge per mile and the invoice does not state the miles -- *the surcharge could
+  not be checked*.
+
+Both are carried on the invoice and shown as **"Not fully checked"**. An invoice with no
+findings is only reassuring if the rules actually ran.
+
+## 3. Verification (round 3)
+
+103 tests, all offline. `tests/test_real_samples.py` and `tests/test_samples_api.py` run the
+real files -- not reconstructions of them -- through the parser and through the HTTP
+contract.
+
+End to end against the running servers, `DISABLE_AI=1`:
+
+```
+1) the invoice export:
+   engine: document | count: 1
+   INV-2023-008 | Swift Logistics | 2023-07-15 | linehaul 2025.00 | fuel 0.00 | total 2116.13
+   issues: []  file_issues: []  row_issues: []
+   warnings:
+     - The carrier was identified from the document: named as the payment recipient
+       (Swift Logistics). Confirm it is the party being billed.
+     - The invoice does not name a linehaul; it is the sum of the freight line items (2,025.00).
+
+2) the rate sheet:
+   tariff 93000 | USD$0.0060 per mile | flat fee 0 | effective 2026-03-26 | 9 carriers
+
+3) an invoice from that carrier, dated before the tariff took effect:
+   findings: 0
+   notes: The approved terms took effect on 2026-03-26, and this invoice is dated 2023-07-15,
+          so no approved terms were in force for it.
+
+4) the same carrier, dated after the tariff, 1,000 miles, $100 of fuel billed:
+   fuel | billed 100.00 | expected 6.00 | variance 94.00
+```
+
+## 4. What this does not fix
+
+* **The sample is a template, not a real carrier's invoice.** "Swift Logistics" and
+  "ABC Corporation" are the template author's placeholders, and the sheet labels neither
+  party. The rule now follows the payment evidence and asks the reviewer to confirm; it does
+  not pretend the document is unambiguous when it is not.
+* **Tariffs vary.** Tariff 93000 is one shape (index band, per mile, flat fee, effective
+  date). Other tariffs use different shapes, and the reader proposes what it recognises and
+  asks for the rest by hand.
+* The per-mile rule needs the miles on the invoice. The sample has no miles column, so the
+  app reports that the surcharge could not be checked rather than guessing a mileage.
+* Accessorial clauses and date tiers remain out of scope for this pilot.
+* PDF *invoice* extraction still needs a provider key; with `DISABLE_AI=1` PDFs explain that
+  they cannot be read. OCR is not implemented.
+
+---
+
+# Part 2 — Round 2: the file that came back as an AI read
+
+**Symptom** — `Freight-Invoice-Template-Someka-Example-Excel-V1.xlsx`, uploaded after the first
+fix, produced:
+
+```
+1 problem reading this file
+  missing carrier   carrier   Row has no carrier name; fuel and duplicate checks need it.
+
+How this file was read: Local parsing found no invoice rows; rows came from an AI read
+(openrouter:baidu/ernie-5.5-flash-preview:free) and were validated.
+
+Preview · 1 row · Freight-Invoice-Template-Someka-Example-Excel-V1.xlsx
+INV-2023-008   Swift Logistics   2023-07-15   $0.00   $0.00   $2,116.12
+```
+
+A row with the right reference, carrier, date, and total — and no linehaul, no fuel, and a
+blocking "missing carrier" problem displayed *next to* a usable invoice.
+
+**Status** — fixed on `arena/52c810ef-freightaudit`. The same file now reads **locally**: engine
+`document`, one row, `INV-2023-008` / Swift Logistics / 2023-07-15 / linehaul $1,800.00 / fuel
+$316.12 / total $2,116.12, no issues, and no provider call.
+
+## 5. Four defects, one file
+
+The upload reached the server as a file; it is not in the repository, so the shape was
+reproduced from the values the AI read reported back (`INV-2023-008`, `Swift Logistics`,
+`2023-07-15`, $2,116.12) and from how these templates are laid out. The reproduction is a
+fixture in `backend/tests/test_visual_templates.py`.
+
+### 1.1 "Company Name" was not a carrier label — *why the local read found nothing*
+
+The document reader only recognised `Carrier`, `Carrier Name`, `Vendor`, `Bill From` and a
+handful of others. A visual freight template names the issuer **`Company Name`**, so the row was
+built with an empty carrier and rejected by validation with `missing carrier`.
+
+That single missing label is what sent the file to the AI: the local reader found a candidate,
+the candidate failed, the result had no rows, and `_fallback_to_ai` ran. The AI read the same
+text and did produce a carrier — but it could not map *line items* to `linehaul` and `fuel`
+(they are free-text descriptions in the sheet), so the row it returned had $0.00 linehaul and
+$0.00 fuel against a $2,116.12 total.
+
+The AI row was not better. It was a worse version of a row the local reader had almost right.
+
+### 1.2 A rejected row's problem was reported as a problem with the file — *why "1 problem" appeared next to a good row*
+
+`validate_row` returns the issues for the row it rejected, and `_accept_rows` appended them to
+`result.issues` — the same list the API and the UI read as "problems reading this file". The
+file-level `missing carrier` from the *local* attempt therefore survived into the final answer,
+which was produced by the *AI* attempt. The preview showed a usable invoice and a blocking
+problem about a row that was not in it.
+
+There was no way to express "this row was dropped" as distinct from "this file is broken",
+because `IngestIssue` had no notion of scope.
+
+### 1.3 The phone number in the issuer block was read as a charge
+
+Rows were classified only by "does this cell look like a label?". `Company Phone | +234 800 000
+0000` is two filled cells, so it was never read as a label pair — and the item pass then summed
+the phone number as if it were a charge. In the reproduction the billed total came out as
+**2,348,000,002,116.12** instead of **2,116.12**.
+
+This bug was invisible in round 1 only because round 1's fixture had no phone number.
+
+### 1.4 Formula totals were invisible
+
+The template computes its own totals (`=B13*C13`, `=SUM(D13:D14)`, `=D16`). `openpyxl` with
+`data_only=True` returns nothing for a formula cell unless the workbook also stores a cached
+result, which a generated template does not. Every total cell therefore read as empty, and the
+preview warned: *"If its totals are formula-only with no saved results, amounts may be missing
+until the file is opened and re-saved in Excel."*
+
+As a workaround, that asked the reviewer to re-save the file in Excel — an instruction the
+product should not need when the arithmetic is four tokens long.
+
+## 6. The fix
+
+### 2.1 The issuer is found the way templates write it
+
+* The carrier label table now covers `Company Name`, `Company`, `Company Details`, `Shipper`,
+  `Vendor Company`, `Billed From`, `Issued By`, `Logistics Company` and the rest of the ways a
+  template names the party that is billing you.
+* `Ship From` / `Ship To` are **not** the carrier: they are the origin and the destination, and
+  they now fill `lane` (`Lagos -> Kano`).
+* If no label is recognised at all, an issuer-block fallback looks for a company-shaped name in
+  the header area of the sheet — skipping the title (`FREIGHT INVOICE` is not a company, even
+  though it contains the word "freight"), the customer's block, and anything that looks like an
+  address or a phone number.
+
+### 2.2 A metadata row is never a charge
+
+Rows are now classified before any amount is read: a row whose label is metadata (`Company
+Phone`, `Address`, `Account Number`, `Weight`, `Pallet Count`, `Due Date`, …) is a pair and
+never contributes to a total; a totals row supplies the billed total; a row with three or more
+filled cells is an item; a two-cell row is an item only when its label names a charge. The
+phone number can no longer be money.
+
+### 2.3 A formula is a value
+
+`backend/app/formulas.py` evaluates the subset of spreadsheet formulas invoice templates
+actually use — arithmetic, parentheses, cell references, sheet-qualified references, and
+`SUM`/`MIN`/`MAX`/`AVERAGE` over ranges — with a hand-written recursive-descent parser over a
+whitelisted grammar. There is no `eval`. Anything outside the subset (`VLOOKUP`, `IF`, `TEXT`,
+named ranges, array formulas) resolves to nothing and is reported by cell reference, so the
+reviewer is told *which* total could not be read rather than being handed a guess.
+
+The workbook is now read twice — once for Excel's cached values, once for the formulas — and a
+formula cell with no cached result is calculated locally.
+
+### 2.4 Issues are scoped, and the AI cannot replace a row we understood
+
+`IngestIssue` gained a `scope`:
+
+| Scope | Means | Shown as |
+|---|---|---|
+| `file` | a problem with the file | "N problems reading this file" / "Notes on this read" |
+| `row` | one candidate row that was dropped | "N rows not imported", against that row |
+
+The API returns `issues`, `file_issues`, and `row_issues`; the UI renders file problems and
+skipped rows in separate panels. A usable preview can no longer announce a file-level problem.
+
+And the AI fallback no longer runs when the local reader *did* read the file and the row it
+read was the one rejected. The adapter stays available for files the local reader cannot read
+at all, and every row it returns still passes through the same validation.
+
+### 2.5 A missing linehaul is said out loud
+
+An invoice with a billed total but no linehaul cannot be checked against a fuel rate. That is
+now flagged (`unverifiable_fuel`, non-blocking), the row carries a warning, and the warning is
+persisted with the invoice so the audit list shows **"Not fully checked"** instead of a clean
+"No findings".
+
+## 7. Verification
+
+66 tests, all offline. Round 2 adds `backend/tests/test_visual_templates.py`:
+
+* the reported shape reads locally with its real values — and the AI adapter is asserted not to
+  be called;
+* a phone number never reaches the total;
+* formula totals are calculated, and the file does not need re-saving in Excel;
+* a good row is never returned next to a blocking file-level problem;
+* a rejected row is reported against that row only, and the AI is not asked to replace it;
+* a total-only invoice says the fuel cannot be checked;
+* an unlabelled company name is still found, and the sheet title is never read as the carrier.
+
+Reproduced end to end against the running servers, `DISABLE_AI=1`:
+
+```
+POST /uploads/preview  Freight-Invoice-Template-Someka-Example-Excel-V1.xlsx
+200  engine: document | count: 1
+     {'reference': 'INV-2023-008', 'carrier': 'Swift Logistics', 'invoice_date': '2023-07-15',
+      'billed_total': 2116.12, 'linehaul': 1800.0, 'fuel_amount': 316.12, 'lane': 'Lagos -> Kano'}
+     issues: []   file_issues: []   row_issues: []
+     notes: Totals were calculated from the workbook's own formulas, so the file did not need
+            to be re-saved in Excel first.
+```
+
+## 8. What this does not fix
+
+* **The exact binary was not available here.** The file was uploaded through the browser, so
+  the fix was built against a fixture reproducing its shape and its reported values. If the
+  reviewer's copy still misreads, the difference will be in a label this table does not know;
+  the reader now reports the cell it read for every field, so a mismatch is traceable.
+* Real templates vary far more than one fixture. The label tables in `layout.py` are a
+  starting set, not a specification.
+* PDF invoice extraction still needs a provider key; with `DISABLE_AI=1` PDFs explain that they
+  cannot be read. OCR is not implemented.
+* Nothing here changes the audit rules: fuel-and-duplicate only, no accessorials, no
+  effective-date tiers.
+
+---
+
+# Part 3 — Round 1: six identical `$0.00` rows
 
 **Symptom** — uploading `Freight-Invoice-Template-Someka-Example-Excel-V1.xlsx` produced:
 
@@ -10,14 +384,12 @@ Freight-Invoice-Template-Someka-...xlsx  Unknown Carrier  2026-11-28   $0.00    
 **Status** — fixed on `arena/52c810ef-freightaudit` (commit `a0b1d0c`). The same file now reads as
 one invoice: `FR-2026-0042`, Northstar Freight, 2026-11-14, $1,350.00 (linehaul $1,000.00, fuel $250.00).
 
----
-
-## 1. What was actually wrong
+## 9. What was actually wrong
 
 Six defects, in the order they caused the symptom. The first three together are enough to
 produce the exact output above.
 
-### 1.1 The template was read as if row 1 were a header row — *(cause)*
+### 5.1 The template was read as if row 1 were a header row — *(cause)*
 
 `parsing.py` did this for every XLSX:
 
@@ -32,7 +404,7 @@ metadata (`Invoice # | FR-2026-0042`); row 9 is the item header; rows 10–13 ar
 rows 15–16 are subtotals and a total. Keying all of that by row 1 produces columns named
 `FREIGHT INVOICE` and `None`, so **no cell ever mapped to a canonical field**.
 
-### 1.2 Missing values were filled with plausible placeholders — *(cause of the displayed text)*
+### 5.2 Missing values were filled with plausible placeholders — *(cause of the displayed text)*
 
 `normalize()` ended with `setdefault` calls:
 
@@ -46,12 +418,12 @@ row.setdefault('billed_total', 0.0)             # -> $0.00
 This is what turned a parse failure into a *result*. Every field in the screenshot is a
 placeholder, not data — including the date, which is today's date, not anything in the file.
 
-### 1.3 Line items became invoices
+### 5.3 Line items became invoices
 
 Six non-empty rows contained *something*, and there was no rule requiring a row to be an
 invoice. So four line items, a subtotal, and a total each became an "invoice". Six rows out.
 
-### 1.4 The AI fallback could re-enter the same trap
+### 5.4 The AI fallback could re-enter the same trap
 
 The 422 guard fired only when **every** row was `$0.00`. But the fallback asked a model to map
 the bogus headers (`map_invoice_columns`), and any partial mapping it returned made some rows
@@ -60,13 +432,13 @@ the row with no re-derivation. Free OpenRouter models additionally ignore
 `response_format: json_object`, and the code assumed a fenced array — failures were reported as
 a generic "AI extraction failed" with no provider message.
 
-### 1.5 Duplicate detection could not match
+### 5.5 Duplicate detection could not match
 
 The fingerprint included `invoice_date`, which had defaulted to *today*. The same undated
 invoice uploaded on two different days produced two different fingerprints, so duplicates
 never matched. The date default was doing double damage.
 
-### 1.6 Adjacent defects found while tracing the same path
+### 5.6 Adjacent defects found while tracing the same path
 
 | Where | Defect | Effect |
 |---|---|---|
@@ -78,7 +450,7 @@ never matched. The date default was doing double damage.
 | `parsing.py` | one unparseable numeric cell raised for the whole file | a single `n/a` cell made a 900-row import fail completely |
 | `frontend` | copy said "No hosted AI is used" while PDFs used AI; contract help said extraction was deferred | reviewer could not tell what the product actually does |
 
-## 2. Why the previous fix didn't help
+## 10. Why the previous fix didn't help
 
 The last change made the `$0.00` case raise a 422 *only when all rows were zero*. That treated
 the symptom. The rows in the screenshot were not all zero **by accident of which file was
@@ -86,7 +458,7 @@ uploaded** — they were zero because every value was a placeholder. Any input t
 non-zero cell passed the gate. The guard also ran *after* normalization, so it could not
 distinguish "the document was read and totals are genuinely zero" from "nothing was read at all".
 
-## 3. The fix: an invariant, not another guard
+## 11. The fix: an invariant, not another guard
 
 The rule that replaces the guard, enforced for every engine:
 
@@ -102,16 +474,17 @@ Missing optional fields are `0`/`""`, which is honest for a lane and a percentag
 parse_upload(name, bytes) -> IngestionResult        backend/app/ingest.py
 ├── layout.py          sniff(cells) -> "table" | "document"; read_documents()
 ├── fields.py          parse_amount / parse_percent / parse_date / carrier_key
-├── ingest_errors.py   typed issues: code, field, row, blocking, hints
+├── formulas.py        evaluate a template's own totals locally
+├── ingest_errors.py   typed issues: code, field, row, blocking, scope, hints
 └── llm.py             optional AI adapter: ai_extractor() or None
 ```
 
 * **table** — header row detected by alias hits *and* a filled body beneath it, then one row per
   invoice.
-* **document** — label/value metadata read only from sparse rows (≤2 filled cells, so
-  `Linehaul | 1 | 1000` is an item, not a $1 linehaul); item rows contribute linehaul/fuel;
-  totals rows supply `billed_total` (last one wins, grand total preferred); blocks split at each
-  invoice reference so multi-invoice sheets work. Everything else is validated identically.
+* **document** — label/value metadata read only from sparse rows; item rows contribute
+  linehaul/fuel; totals rows supply `billed_total` (last one wins, grand total preferred);
+  blocks split at each invoice reference so multi-invoice sheets work. Everything else is
+  validated identically.
 * **ai** — consulted only after local reading fails; its rows pass through the *same*
   `validate_row`, so a hallucinated total is dropped with a reason. Tolerant JSON extraction
   handles prose and fenced blocks; `DISABLE_AI=1` removes the adapter.
@@ -124,13 +497,14 @@ parse_upload(name, bytes) -> IngestionResult        backend/app/ingest.py
 |---|---|---|
 | Visual XLSX/CSV template | 6 rows, all placeholders | 1 row with the document's real numbers |
 | Unreadable sheet | 6 placeholder rows | `422` + `no_invoice_recognised` + 3 hints |
-| Formula-only totals | placeholder rows | issue explaining that totals need re-saving in Excel |
+| Formula-only totals | placeholder rows | totals calculated locally; unreadable ones reported by cell |
 | `02/11/2026` | silently read day-first | read day-first, **flagged** in row warnings |
 | `n/a` in one numeric cell | whole file failed | that row is reported, others import |
 | Contract `X, Inc.` vs invoice `X` | fuel check skipped, no finding | matched, fuel finding raised |
 | Undated duplicate re-upload | never matched | matches on carrier + reference + total |
+| A row that cannot be read | "1 problem reading this file" beside a good row | reported against that row |
 
-## 4. Verification
+## 12. Verification (round 1)
 
 57 tests, all offline (no keys, no network): the reported file's exact shape, a title-block CSV,
 multi-invoice sheets, formula-only workbooks, currency/European/accounting negatives, six date
@@ -154,18 +528,3 @@ Reproduced end to end against running servers, with `DISABLE_AI=1` (no provider 
    status 422  no_invoice_recognised -> No invoice could be identified in this sheet...
    hint: Include a grand total / amount due and an invoice number (or PRO/BOL) in the sheet.
 ```
-
-## 5. What this does not fix
-
-Stated plainly, because the honest preview is the point of the change.
-
-* **The Sumeka sample may still not read fully.** The public template is built on formulas; if
-  its workbook stores no cached values, openpyxl sees empty total cells. The app now *says so*
-  instead of inventing rows. Re-saving the file in Excel is the workaround; formula evaluation
-  is not implemented.
-* Real Excel templates vary far more than one fixture. The label tables in `layout.py` are a
-  starting set, not a specification.
-* PDF invoice extraction still needs a provider key; with `DISABLE_AI=1` PDFs explain that they
-  cannot be read. OCR is not implemented.
-* Nothing here changes the audit rules: fuel-and-duplicate only, no accessorials, no
-  effective-date tiers.

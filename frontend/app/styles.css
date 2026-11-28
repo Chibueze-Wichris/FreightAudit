@@ -11,4 +11,9 @@
 .reviewwarn{margin:10px 0 0;font-size:10px;color:var(--warn)}
 .reviewwarn li{padding:3px 0}
 .reviewwarn li:before{content:"! ";font-weight:700}
+.rowwarn{display:block;font-size:9px;color:var(--warn);margin-top:3px;max-width:260px;white-space:normal;line-height:1.4}
 .previewhead .badge{text-transform:none;letter-spacing:0}
+.approveinline{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap}
+.approveinline label{display:flex;flex-direction:column;gap:3px;font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.approveinline input{border:1px solid var(--rule);border-radius:5px;padding:5px 6px;font-size:11px;width:92px}
+.approveinline .link{align-self:flex-end}

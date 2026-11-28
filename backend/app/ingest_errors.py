@@ -15,6 +15,18 @@ class IngestIssue(Exception):
     `field` is the canonical field name so the UI can point at the column the
     reviewer needs to fix instead of showing a wall of text. `blocking` is True
     for problems that stop the row from being auditable at all.
+
+    `scope` says what the problem is about, and it is what keeps the preview
+    honest:
+
+    * "file" -- the file as a whole. A blocking file issue means nothing could
+      be imported.
+    * "row"  -- one candidate row that could not be imported. The row is
+      dropped and the reason is reported against it. A row-scoped issue never
+      makes a good file look broken.
+
+    Mixing the two is what produced a preview that showed a usable invoice
+    *and* announced "1 problem reading this file".
     """
 
     status = 422
@@ -27,10 +39,12 @@ class IngestIssue(Exception):
         row: int | None = None,
         blocking: bool = False,
         hints: list[str] | None = None,
+        scope: str = "file",
     ):
         super().__init__(message)
         self.code, self.message, self.field, self.row = code, message, field, row
         self.blocking, self.hints = blocking, hints or []
+        self.scope = scope
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -39,6 +53,7 @@ class IngestIssue(Exception):
             "field": self.field,
             "row": self.row,
             "blocking": self.blocking,
+            "scope": self.scope,
         }
         if self.hints:
             out["hints"] = self.hints

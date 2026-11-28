@@ -75,13 +75,18 @@ for _field, _aliases in {
         "fuel_rate", "fuel_index",
     ],
     "lane": ["lane", "route", "origin_destination", "service"],
+    "miles": [
+        "miles", "mileage", "distance", "miles_travelled", "miles_traveled",
+        "trip_miles", "route_miles", "miles_hauled",
+    ],
 }.items():
     for _alias in _aliases:
         ALIASES[_alias] = _field
 
-NUMERIC_FIELDS = ("billed_total", "linehaul", "fuel_amount", "fuel_percent")
+NUMERIC_FIELDS = ("billed_total", "linehaul", "fuel_amount", "fuel_percent", "miles")
 DEFAULTS: dict[str, Any] = {
     "linehaul": 0.0,
+    "miles": 0.0,
     "fuel_amount": 0.0,
     "fuel_percent": 0.0,
     "lane": "",
@@ -101,11 +106,22 @@ class IngestionResult:
 
     @property
     def blocking_issues(self) -> list[IngestIssue]:
+        """Every issue that stopped something from being imported."""
         return [i for i in self.issues if i.blocking]
 
     @property
+    def file_issues(self) -> list[IngestIssue]:
+        """Issues about the file as a whole, as opposed to a single row."""
+        return [i for i in self.issues if i.scope == "file"]
+
+    @property
+    def row_issues(self) -> list[IngestIssue]:
+        """Issues about rows that were read but could not be imported."""
+        return [i for i in self.issues if i.scope == "row"]
+
+    @property
     def partial(self) -> bool:
-        return bool(self.invoices) and bool(self.blocking_issues)
+        return bool(self.invoices) and bool(self.row_issues)
 
     def review_warnings(self) -> list[str]:
         """Warnings worth showing beside the preview, de-duplicated."""
@@ -125,6 +141,8 @@ class IngestionResult:
             "count": len(self.invoices),
             "rows": self.invoices,
             "issues": [i.as_dict() for i in self.issues],
+            "file_issues": [i.as_dict() for i in self.file_issues],
+            "row_issues": [i.as_dict() for i in self.row_issues],
             "warnings": self.review_warnings(),
             "notes": self.notes,
             "truncated": self.truncated,
@@ -172,11 +190,7 @@ def _read_spreadsheet(result: IngestionResult, content: bytes, extension: str) -
         grids = [layout.grid_from_csv(content)]
     else:
         grids = layout.grids_from_xlsx(content)
-        if layout.has_formulas(content):
-            result.warnings.append(
-                "This workbook contains formulas. If its totals are formula-only with no saved "
-                "results, amounts may be missing until the file is opened and re-saved in Excel."
-            )
+        _describe_formulas(result, grids)
 
     chosen: tuple[str, list[dict]] | None = None
     for grid in grids:
@@ -209,9 +223,33 @@ def _read_spreadsheet(result: IngestionResult, content: bytes, extension: str) -
 
     if not result.invoices:
         result.notes = [n for n in result.notes if "Recognised an invoice layout" not in n]
-        _fallback_to_ai(result, _grid_text(grids), grids)
+        # The AI adapter is a fallback for files the local reader could not read
+        # at all. If the local reader *did* read this file and rejected the row,
+        # an AI read would replace a row we understand with a guess that is
+        # usually worse (it drops the carrier and the line items).
+        allow_document = not (chosen is not None and chosen[0] == "document")
+        _fallback_to_ai(result, _grid_text(grids), grids, allow_document=allow_document)
     if not result.invoices and not result.blocking_issues:
         _explain_empty_spreadsheet(result, grids)
+
+
+def _describe_formulas(result: IngestionResult, grids: list[layout.Grid]) -> None:
+    """Say how the workbook's own formulas were handled."""
+    formula_cells = sum(grid.formula_cells for grid in grids)
+    if not formula_cells:
+        return
+    unevaluated = [ref for grid in grids for ref in grid.unevaluated]
+    if unevaluated:
+        result.warnings.append(
+            f"This workbook calculates {formula_cells} of its amounts with formulas. "
+            f"{len(unevaluated)} of them could not be calculated here, so those amounts may be "
+            "missing until the file is opened and re-saved in Excel."
+        )
+    else:
+        result.notes.append(
+            "Totals were calculated from the workbook's own formulas, so the file did not need "
+            "to be re-saved in Excel first."
+        )
 
 
 def _read_table(grid: layout.Grid, header_index: int) -> list[dict]:
@@ -236,11 +274,19 @@ def _grid_text(grids: list[layout.Grid]) -> str:
     return "\n".join(lines)[:15000]
 
 
-def _fallback_to_ai(result: IngestionResult, raw_text: str, grids: list[layout.Grid]) -> None:
+def _fallback_to_ai(
+    result: IngestionResult,
+    raw_text: str,
+    grids: list[layout.Grid],
+    allow_document: bool = True,
+) -> None:
     """Ask the AI adapter only after local reading has failed.
 
     The mapping call is attempted first: it corrects header names that the
-    alias table does not know. Whole-document extraction is the last resort.
+    alias table does not know, and the amounts are then re-read locally.
+    Whole-document extraction is the last resort, and only when the local
+    reader found nothing at all -- `allow_document` is False when the local
+    reader did read the file and the rows it read were the ones rejected.
     """
     if not raw_text.strip():
         return
@@ -256,7 +302,7 @@ def _fallback_to_ai(result: IngestionResult, raw_text: str, grids: list[layout.G
                 if result.invoices:
                     result.engine = "ai-columns"
                     return
-    if result.invoices:
+    if result.invoices or not allow_document:
         return
     ai_rows = llm.extract_invoice_spreadsheet(raw_text)
     if ai_rows:
@@ -383,21 +429,59 @@ def _read_pdf(result: IngestionResult, content: bytes) -> None:
 
 
 def _accept_rows(result: IngestionResult, rows: list[dict] | None, engine: str | None = None) -> None:
+    """Validate candidate rows and keep the ones that can be audited.
+
+    A row that fails validation is dropped and the reason is recorded against
+    that row (scope "row"), never as a problem with the file. A file that
+    yielded rows but no usable invoice gets one file-level explanation.
+    """
     if engine:
         result.engine = engine
+    unverifiable: list[str] = []
     for index, raw in enumerate(rows or []):
         row_number = raw.get("_row_number")
         invoice, issues = validate_row(raw, row_number)
         result.issues.extend(issues)
         if invoice:
             result.invoices.append(invoice)
-    if rows and not result.invoices and not any(i.blocking for i in result.issues):
+            if not invoice.get("linehaul") and not invoice.get("fuel_amount"):
+                unverifiable.append(invoice["reference"])
+
+    if rows and not result.invoices:
+        first = next((i for i in result.issues if i.scope == "row"), None)
+        message = (
+            f"No invoice could be imported from this file: {first.message}"
+            if first
+            else "Every row was rejected: none carried a billed amount together with an invoice reference."
+        )
         result.issues.append(
             IngestIssue(
                 "rows_rejected",
-                "Every row was rejected: none carried a billed amount together with an invoice reference.",
+                message,
                 blocking=True,
-                hints=["Check that the invoice total column contains numbers, not text or formulas."],
+                scope="file",
+                hints=[
+                    "Check that the sheet contains an invoice number, a carrier name, and a total.",
+                    "Check that the total column contains numbers, not text or uncalculated formulas.",
+                ],
+            )
+        )
+    elif unverifiable:
+        result.issues.append(
+            IngestIssue(
+                "unverifiable_fuel",
+                (
+                    f"{len(unverifiable)} invoice(s) have a billed total but no linehaul "
+                    f"({', '.join(unverifiable[:3])}), so their fuel surcharge cannot be "
+                    "reconciled against an approved rate."
+                ),
+                field="linehaul",
+                blocking=False,
+                scope="file",
+                hints=[
+                    "Upload a version of the invoice that itemises the linehaul, or enter the "
+                    "linehaul by hand before auditing.",
+                ],
             )
         )
 
@@ -415,10 +499,16 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
         return None, issues  # not an invoice-shaped row at all: skip silently
 
     def issue(code: str, message: str, field: str | None, blocking: bool = True):
-        issues.append(IngestIssue(code, message, field=field, row=row_number, blocking=blocking))
+        # Scope "row": this problem is about one candidate row. It must never
+        # be reported as a problem with the file, or a good preview looks broken.
+        issues.append(
+            IngestIssue(code, message, field=field, row=row_number, blocking=blocking, scope="row")
+        )
 
     invoice: dict[str, Any] = {}
-    warnings: list[str] = []
+    # Warnings the reader already knows about (a carrier inferred from the
+    # payment recipient, a linehaul derived from the line items).
+    warnings: list[str] = [str(note)[:300] for note in (raw.get("_warnings") or [])]
 
     billed = parse_amount(mapped.get("billed_total"))
     if billed is None:
@@ -463,7 +553,7 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
                 f"read as {parsed_date}. Confirm before disputing."
             )
 
-    for field_name in ("linehaul", "fuel_amount", "fuel_percent"):
+    for field_name in ("linehaul", "fuel_amount", "fuel_percent", "miles"):
         if field_name not in mapped:
             invoice[field_name] = DEFAULTS[field_name]
             continue
@@ -482,6 +572,13 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
     if invoice["fuel_percent"] > 100:
         warnings.append(
             f"Invoice {reference}: fuel surcharge {invoice['fuel_percent']}% is above 100%; check the column."
+        )
+    if not invoice["linehaul"] and not invoice["fuel_amount"]:
+        # The fuel rule needs a linehaul to test the surcharge against. Saying
+        # so beats a clean-looking audit that checked nothing.
+        warnings.append(
+            f"Invoice {reference}: no linehaul or fuel was read, so the fuel surcharge cannot be "
+            "reconciled against an approved rate."
         )
     if invoice["linehaul"] and invoice["fuel_amount"] and invoice["billed_total"]:
         implied = invoice["linehaul"] + invoice["fuel_amount"]

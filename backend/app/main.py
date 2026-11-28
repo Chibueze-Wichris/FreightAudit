@@ -11,7 +11,6 @@ reason, with hints, and the UI shows it.
 """
 import io
 import os
-import re
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -24,14 +23,15 @@ from pydantic import BaseModel, EmailStr
 from pwdlib import PasswordHash
 from sqlalchemy.orm import Session
 
-from . import models as m
-from .audit import audit_invoice, cents
-from .db import Base, SessionLocal, engine
+from . import contracts, models as m
+from .audit import audit_invoice, cents, unchecked_rules
+from .db import Base, SessionLocal, engine, ensure_columns
 from .fields import carrier_key
 from .ingest import MAX_BYTES, parse_upload
 from .ingest_errors import IngestIssue
 
 Base.metadata.create_all(bind=engine)
+ensure_columns()
 app = FastAPI(title="FreightAudit AI", version="0.2.0")
 DEFAULT_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
 origins = [o.strip() for o in os.getenv("CORS_ORIGINS", DEFAULT_ORIGINS).split(",") if o.strip()]
@@ -84,10 +84,15 @@ class ContractCreate(BaseModel):
     carrier: str
     source_name: str = "Manual terms"
     fuel_percent: float | None = None
+    fuel_per_mile: float | None = None
+    flat_fee: float | None = None
 
 
 class Approve(BaseModel):
     fuel_percent: float | None = None
+    fuel_per_mile: float | None = None
+    flat_fee: float | None = None
+    effective_date: str | None = None
 
 
 class Review(BaseModel):
@@ -136,7 +141,15 @@ def me(user: m.User = Depends(actor)):
 
 @app.post("/contracts")
 def create_contract(data: ContractCreate, s: Session = Depends(db), user: m.User = Depends(actor)):
-    terms = {"fuel_percent": data.fuel_percent} if data.fuel_percent is not None else {}
+    terms = {
+        key: value
+        for key, value in (
+            ("fuel_percent", data.fuel_percent),
+            ("fuel_per_mile", data.fuel_per_mile),
+            ("flat_fee", data.flat_fee),
+        )
+        if value is not None
+    }
     contract = m.Contract(carrier=data.carrier.strip(), source_name=data.source_name, status="draft", terms=terms)
     s.add(contract)
     s.commit()
@@ -171,7 +184,7 @@ async def propose_contract(
     except Exception as exc:
         raise HTTPException(422, f"Could not read rate sheet: {exc}")
 
-    terms = _propose_terms(pages, carrier.strip())
+    terms = contracts.propose_terms(pages, carrier.strip())
     contract = m.Contract(
         carrier=carrier.strip(),
         source_name=file.filename or "Uploaded rate sheet",
@@ -185,39 +198,16 @@ async def propose_contract(
 
 
 def _propose_terms(pages: list[tuple[int, str]], carrier: str) -> dict:
-    """Propose fuel terms from a rate sheet: AI first, deterministic regex as backup.
+    """Propose fuel terms from a rate sheet.
 
-    Neither path is authoritative: every proposal is stored as a *draft* and the
-    reviewer must confirm the rate (POST /contracts/{id}/approve) before it can
-    drive an audit.
+    Kept as a thin alias so callers inside this module keep one obvious way in;
+    the implementation lives in `contracts.py`.
     """
-    from .llm import extract_contract_terms
-
-    ai_terms = extract_contract_terms(pages, carrier)
-    if ai_terms:
-        terms = {k: v for k, v in ai_terms.items() if v is not None}
-        terms["review_required"] = True
-        terms["method"] = "ai"
-        return terms
-
-    pattern = re.compile(
-        r"(?:fuel\s*(?:surcharge|adjustment|rate)?|fuel\s+index)[^\n%]{0,70}?(\d+(?:\.\d+)?)\s*(?:%|percent)",
-        re.I,
-    )
-    for index, text in pages:
-        match = pattern.search(text)
-        if match:
-            return {
-                "fuel_percent": float(match.group(1)),
-                "proposal_page": index,
-                "review_required": True,
-                "method": "rule",
-            }
-    return {"review_required": True, "method": "none"}
+    return contracts.propose_terms(pages, carrier)
 
 
 @app.get("/contracts")
-def contracts(s: Session = Depends(db), user: m.User = Depends(actor)):
+def list_contracts(s: Session = Depends(db), user: m.User = Depends(actor)):
     return [contract_out(c) for c in s.query(m.Contract).order_by(m.Contract.id.desc()).all()]
 
 
@@ -230,8 +220,12 @@ def approve(cid: int, data: Approve, s: Session = Depends(db), user: m.User = De
     contract = s.get(m.Contract, cid)
     if not contract:
         raise HTTPException(404, "Contract not found")
-    if data.fuel_percent is not None:
-        contract.terms = {**contract.terms, "fuel_percent": data.fuel_percent}
+    for key in ("fuel_percent", "fuel_per_mile", "flat_fee"):
+        value = getattr(data, key)
+        if value is not None:
+            contract.terms = {**contract.terms, key: value}
+    if data.effective_date:
+        contract.terms = {**contract.terms, "effective_date": data.effective_date}
     contract.status = "approved"
     s.commit()
     return contract_out(contract)
@@ -287,9 +281,13 @@ def run_audit(req: AuditRequest, s: Session = Depends(db), user: m.User = Depend
             fuel_amount=float(row.get("fuel_amount") or 0),
             fuel_percent=float(row.get("fuel_percent") or 0),
             lane=str(row.get("lane") or "")[:200],
+            miles=float(row.get("miles") or 0),
             file_name=req.file_name,
             source_page=_page_number(row.get("source_page")),
             fingerprint=str(row["fingerprint"]),
+            # Carry the preview's own notes forward: an invoice whose fuel
+            # surcharge could not be checked must not look like a clean audit.
+            notes=[str(note)[:300] for note in (row.get("warnings") or [])][:10],
         )
         prior = {
             inv.fingerprint
@@ -305,7 +303,13 @@ def run_audit(req: AuditRequest, s: Session = Depends(db), user: m.User = Depend
             if contract
             else {"terms": {}}
         )
-        findings = audit_invoice({**row, "file_name": req.file_name}, contract_data, prior)
+        audit_input = {**row, "file_name": req.file_name, "miles": invoice.miles}
+        findings = audit_invoice(audit_input, contract_data, prior)
+        unchecked = unchecked_rules(audit_input, contract_data)
+        if unchecked:
+            # A JSON column is not change-tracked: assign a new list, or the
+            # note is silently lost and the invoice looks cleanly checked.
+            invoice.notes = [*(invoice.notes or []), *unchecked]
         for finding in findings:
             obj = m.Finding(
                 invoice_id=invoice.id,
@@ -342,6 +346,7 @@ def list_audits(s: Session = Depends(db), user: m.User = Depends(actor)):
                 "invoice_date": invoice.invoice_date,
                 "billed_total": invoice.billed_total,
                 "file_name": invoice.file_name,
+                "notes": invoice.notes or [],
                 "findings": [finding_out(f, invoice) for f in findings],
             }
         )

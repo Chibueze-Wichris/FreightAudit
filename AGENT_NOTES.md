@@ -71,6 +71,20 @@ scratchpad that keeps the reasoning honest across a long session.
   first import, so per-file `setdefault` names only applied to whichever
   test module the runner imported first. Three files claimed three
   databases and all shared one. Now one explicit file, reset per module.
+- **A note is graded by what it asks of the reviewer.** `confirm` (a person
+  must decide something), `unverifiable` (something could not be checked
+  from the document), `note` (a neutral fact about how the file was read).
+  The three used to be rendered identically in amber, so a reviewer could
+  not tell which one needed them. The kind travels with the text through
+  the preview, into storage, and back out into the audit queue — a
+  question that only exists during the upload is a question that gets
+  lost.
+- **The hosted-AI prompt must ask for `null`, not `0`, for an unlisted
+  fuel figure.** It used to say "use 0 if not listed", which turned
+  "the document says nothing about fuel" into "the document bills no
+  fuel" — an unchecked invoice made to look checked. The prompt now asks
+  for `null` and states the figure's absence separately from its value
+  (`fuel_stated`).
 
 ## Things I checked and ruled out
 
@@ -104,4 +118,8 @@ scratchpad that keeps the reasoning honest across a long session.
   inferring it from which basis reconciles.
 - Extend the bridge to invoices with accessorial charges the document does
   itemise, so "Other charges (not itemised)" can become itemised lines.
+- Merge PR #17 when it is reviewed. Both Vercel projects (frontend and
+  backend) build the branch: preview deployments for commit `03adfe5` are
+  READY and all three GitHub checks pass. The *production* deployment
+  still runs `6db8741` (the previous merge) until this lands on `main`.
 - Then: backend suite, TypeScript, build, commit, push.

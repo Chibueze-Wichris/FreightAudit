@@ -77,6 +77,25 @@ export const NOTE_LABEL:Record<string,string>={
 };
 
 export const fmt=(v:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(v);
+// A carrier may publish its fuel surcharge as a table of index bands rather
+// than as one rate. The table is what gets approved, so the label has to say
+// so: a reviewer reading "27%" would think a single rate was approved.
+export type FuelBand={low:number;high:number;rates:number[]};
+export function bandRates(terms:Record<string,any>):number[]{
+  const bands=(terms?.fuel_percent_bands||[]) as FuelBand[];
+  const rates:number[]=[];
+  for(const band of bands)for(const rate of band.rates||[])rates.push(Number(rate));
+  return rates.filter((rate)=>Number.isFinite(rate)).sort((a,b)=>a-b);
+}
+export function fuelRateLabel(terms:Record<string,any>):string{
+  if(!terms)return '—';
+  if(terms.fuel_percent!=null)return `${terms.fuel_percent}%`;
+  if(terms.fuel_per_mile!=null)return `$${terms.fuel_per_mile}/mi`;
+  if(terms.flat_fee!=null)return `$${terms.flat_fee} flat`;
+  const rates=bandRates(terms);
+  if(rates.length)return `${rates.length} rates · ${rates[0]}%–${rates[rates.length-1]}%`;
+  return '—';
+}
 // The bridge shows a discount as a negative amount, so it reads as a
 // subtraction: "$2,025.00 − $101.25 = $1,923.75".
 export const signed=(v:number)=>v<0?`− ${fmt(Math.abs(v))}`:fmt(v);

@@ -16,6 +16,7 @@
 .approveinline{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap}
 .approveinline label{display:flex;flex-direction:column;gap:3px;font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
 .approveinline input{border:1px solid var(--rule);border-radius:5px;padding:5px 6px;font-size:11px;width:92px}
+.bandnote{font-size:10px;color:var(--muted);max-width:220px;line-height:1.35}
 .approveinline .link{align-self:flex-end}
 /* The reconciliation bridge: the arithmetic behind a billed total, with the
    cell each component came from. */

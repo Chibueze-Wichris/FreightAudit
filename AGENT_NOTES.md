@@ -123,3 +123,33 @@ scratchpad that keeps the reasoning honest across a long session.
   READY and all three GitHub checks pass. The *production* deployment
   still runs `6db8741` (the previous merge) until this lands on `main`.
 - Then: backend suite, TypeScript, build, commit, push.
+
+## The published surcharge table
+
+Most US LTL carriers do not publish one fuel percentage. They publish a
+*table*: a price index, and for each band of that index, the surcharge that
+applies. XPO prints it as `At $2.90 but less than $2.95 | 27.00% | 54.00%`;
+AACT prints it as a pair of index columns followed by an LTL and a TL
+percentage. Both are read now, by `contracts._band_terms`.
+
+Three decisions are worth keeping:
+
+- **A table is not one percentage.** Which rate applies depends on the index
+  price on the day the shipment moved, so the proposal carries the table
+  (`fuel_percent_bands`) and leaves `fuel_percent` empty. Reducing it to a
+  single number would state a rate the document does not state.
+- **The audit against a table is weaker, and says so.** It can only prove
+  over-billing when the billed percentage is above *every* published rate,
+  because only then is it over-billed on any band. A billed rate that is one
+  of the published rates is confirmed as a published rate; the band itself
+  is reported as not verified, because the invoice does not carry the index
+  price that selects the band.
+- **A document with no fuel table must produce no terms.** The ocean carrier
+  tariffs in `tests/fixtures/rate-sheets/` say "rates include BAC (Bunker
+  Charge)" and carry no surcharge table. The reader returns "no fuel
+  surcharge terms could be read; enter the approved rate by hand" rather
+  than inventing a number, and `tests/test_published_corpus.py` holds that
+  line.
+
+The empty proposal now carries every term key as `None`, so the shape of a
+proposal does not depend on whether anything was read.

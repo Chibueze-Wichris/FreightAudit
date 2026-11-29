@@ -1,0 +1,107 @@
+# Agent notes
+
+My own working notes: what I think is true, what I am unsure of, and what I
+intend to do next. This is not a summary for the reviewer — it is the
+scratchpad that keeps the reasoning honest across a long session.
+
+---
+
+## Open threads
+
+1. **The exact uploaded `.xlsx` is still not on disk.** The CSV export of
+   it is (`examples/someka-invoice-export.csv`), and
+   `examples/someka-invoice-template.xlsx` is a faithful *reconstruction*
+   rebuilt from that CSV with the template's formulas and formats restored.
+   Both paths now agree on every field. But the reconstruction is not the
+   original bytes, and no claim about the original file's *formatting* can
+   be verified from it. If the original reappears, it should be diffed
+   against the reconstruction and the reconstruction replaced if they differ.
+
+2. **`examples/sumeka-style-template.xlsx` is a synthetic fixture, not the
+   user's workbook.** Inspected this round: it reads `INV-2023-008`, Swift
+   Logistics, `2023-07-15`, total `2116.12`, linehaul `1800.00`, fuel
+   `316.12`, lane `Lagos -> Kano`, and it now carries a reconciling bridge
+   (`Line items 2116.12 → Subtotal 2116.12 → Billed total 2116.12`). Its
+   total is `2116.12` because *that file* stores `2116.12` — the reader is
+   reporting the file faithfully, and it is not the same document as the
+   Someka export. It must never be presented as the user's invoice.
+
+3. **The bridge's tax basis is inferred, not read.** The document says "VAT
+   Rate 10%" but does not say what the 10% applies to. The bridge works out
+   which basis (subtotal or line items) makes the document's own total add
+   up, and labels the line accordingly. That is an inference, so the label
+   names the basis explicitly ("VAT (10% of the subtotal)") rather than
+   presenting the basis as if the invoice had stated it. A document that
+   *did* state the basis would be better; that is a parser gap, not a
+   bridge gap.
+
+## Judgement calls I made
+
+- **Render cells through their number format** rather than "read the raw
+  number and round it". Reason: the format is what the author saw. A
+  workbook that stores `2116.125` under `$#,##0.00` *displays* `$2,116.13`,
+  so the displayed value is the fact. This also fixes the rate bug for
+  free, and it matches the CSV export of the same workbook exactly — the two
+  paths now agree cell for cell, which is the strongest evidence available
+  that the reading is right.
+- **Rebuilt the sample workbook rather than shipping the user's XLSX.** The
+  uploaded `.xlsx` is no longer on disk; the CSV export of it is. So the
+  workbook is regenerated from that CSV with the template's formulas and
+  formats restored. It is a faithful reconstruction, not the original
+  bytes — the docs must say so plainly rather than imply the original file
+  is being tested.
+- **Kept the fixture out of the "real samples" tests as an original.** It
+  belongs next to the CSV as a *reconstruction*, labelled as such, and it
+  earns its place because it exercises the formula and format paths that
+  the CSV cannot.
+- **The bridge is rebuilt server-side at audit time, not stored as the
+  browser sent it.** The row carries the *components* the reader found, so
+  the API can rebuild the bridge itself. A bridge edited in the browser
+  cannot become the stored truth, and the stored bridge's total is pinned to
+  the stored billed total.
+- **An unexplained residual is shown but does not count as reconciling.** The
+  residual line is labelled "Other charges (not itemised)" so the visible
+  components still add up to the visible total, but `reconciles` is `false`
+  and a note says how much is unexplained. A bridge that only adds up
+  because a number was moved is worse than no bridge.
+- **`fuel_stated` is a separate fact from `fuel_amount`.** The document
+  either states a fuel figure or it does not. `$0.00` fuel means "no fuel
+  billed"; it must never be used for "the document says nothing about fuel".
+- **One shared API test database.** `app.db` reads `DATABASE_URL` once, at
+  first import, so per-file `setdefault` names only applied to whichever
+  test module the runner imported first. Three files claimed three
+  databases and all shared one. Now one explicit file, reset per module.
+
+## Things I checked and ruled out
+
+- `openpyxl(data_only=True)` returns `None` for formula cells with no cached
+  result — the reason totals vanished from generated workbooks. Our local
+  evaluator is the answer, not a re-save in Excel.
+- The formula evaluator's `RecursionError` was caused by `"" in "+-"` being
+  true; operator checks must use tuples.
+- Choosing the right-most numeric cell is unsafe when quantity/rate columns
+  exist. The item header identifies the amount column.
+- `parse_percent` on the *string* `"5.0%"` gives 5.0, but on the float
+  `0.05` it gives 0.05 — a bare fraction is not a percent. Formatting the
+  cell first avoids the whole ambiguity.
+- `_affixes()` originally stripped quoted literals along with their quotes,
+  which silently dropped the `$` from every currency cell. Quoted text is
+  now preserved and only the quote characters are removed.
+- A bridge for an invoice whose components do not add up must not claim to
+  reconcile. The first version set `added = total` after adding the
+  residual, which made `reconciles` `true` for every invoice. Now an
+  unexplained residual clears the flag.
+- The `$101.25` discount is not a cell in the document — the workbook
+  states a *rate* (`5.0%`) and computes the subtotal with a formula. The
+  bridge derives the discount amount from the stated rate; the assertion
+  that `$101.25` appears in the rendered cells was wrong, and the test now
+  checks what the document actually shows.
+
+## Next
+
+- Re-check the original `.xlsx` against the reconstruction if it reappears.
+- Read the tax *basis* from the document where it is stated, rather than
+  inferring it from which basis reconciles.
+- Extend the bridge to invoices with accessorial charges the document does
+  itemise, so "Other charges (not itemised)" can become itemised lines.
+- Then: backend suite, TypeScript, build, commit, push.

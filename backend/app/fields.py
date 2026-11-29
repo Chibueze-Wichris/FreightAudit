@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 # Amount parsing ------------------------------------------------------------
 
@@ -74,6 +75,49 @@ def parse_amount(value) -> float | None:
         return None
     number = float(text)
     return -number if negative else number
+
+
+def normalise(value: float | Decimal | int | str) -> Decimal:
+    """The value as a spreadsheet would hold it: 15 significant digits.
+
+    A spreadsheet works with 15 significant digits and no more, so anything
+    beyond that is noise from binary floating point. `2025 * 0.95 * 1.10`
+    lands on 2116.1249999999995 in binary floating point, which rounds down to
+    2116.12 and makes a correct invoice look wrong by a cent.
+    """
+    try:
+        if isinstance(value, Decimal):
+            return value
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return Decimal(f"{float(value):.15g}")
+        return Decimal(str(value).strip().replace(",", ""))
+    except (InvalidOperation, ValueError):
+        return Decimal(0)
+
+
+def round_half_up(value: float | Decimal | int | str, places: int = 2) -> float:
+    """Round to `places` decimals the way a spreadsheet does: halves go up.
+
+    Python's built-in `round()` uses banker's rounding, so `round(2116.125, 2)`
+    is 2116.12 while Excel's `ROUND(2116.125, 2)` is 2116.13. An invoice total
+    read from a workbook must match the number the workbook's author saw, so
+    every money value we derive uses half-up rounding here.
+
+    The value is first normalised to the 15 significant digits a spreadsheet
+    works with, which removes the binary float noise that would otherwise tip
+    an exact half (2025 * 0.95 * 1.10 lands on 2116.1249999999995 in binary
+    floating point) down the wrong way.
+    """
+    number = normalise(value)
+    try:
+        return float(number.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP))
+    except InvalidOperation:
+        return float(number)
+
+
+def round_money(value: float | Decimal | int | str) -> float:
+    """Round a monetary value to cents, spreadsheet style. See `round_half_up`."""
+    return round_half_up(value, 2)
 
 
 def _resolve_commas(text: str) -> str:

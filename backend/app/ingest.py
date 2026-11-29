@@ -33,7 +33,7 @@ from datetime import date
 from typing import Any
 
 from . import layout, llm
-from .fields import cell_text, header_key, parse_amount, parse_date, parse_percent
+from .fields import cell_text, header_key, parse_amount, parse_date, parse_percent, round_money
 from .ingest_errors import IngestIssue, TooManyRows, UnreadableFile, UnsupportedFile
 
 MAX_ROWS = 5000
@@ -520,7 +520,9 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
     if billed <= 0:
         issue("non_positive_total", "Billed total must be greater than zero.", "billed_total")
         return None, issues
-    invoice["billed_total"] = round(billed, 2)
+    # Round the way a spreadsheet does: halves go up. `round()` uses banker's
+    # rounding, which turned a $2,116.13 invoice into $2,116.12.
+    invoice["billed_total"] = round_money(billed)
 
     reference = _text(mapped.get("reference"))
     if not reference or reference.lower() in {"none", "nan", "n/a"}:
@@ -567,17 +569,31 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
                 blocking=False,
             )
             value = DEFAULTS[field_name]
-        invoice[field_name] = round(value, 4) if field_name == "fuel_percent" else round(value, 2)
+        invoice[field_name] = round(value, 4) if field_name == "fuel_percent" else round_money(value)
+
+    # Did the document state a fuel figure at all? "No fuel was billed" and
+    # "this invoice says nothing about fuel" are different facts, and only the
+    # first one is a zero. A missing figure has to be reported as unverifiable
+    # rather than shown as $0.00.
+    fuel_stated = "fuel_amount" in mapped or "fuel_percent" in mapped
+    invoice["fuel_stated"] = fuel_stated
 
     if invoice["fuel_percent"] > 100:
         warnings.append(
             f"Invoice {reference}: fuel surcharge {invoice['fuel_percent']}% is above 100%; check the column."
         )
-    if not invoice["linehaul"] and not invoice["fuel_amount"]:
-        # The fuel rule needs a linehaul to test the surcharge against. Saying
-        # so beats a clean-looking audit that checked nothing.
+    if not fuel_stated:
+        # The document says nothing about fuel. That is not the same as billing
+        # no fuel: any fuel in the total is simply unverifiable, and saying so
+        # beats a clean-looking audit that checked nothing.
         warnings.append(
-            f"Invoice {reference}: no linehaul or fuel was read, so the fuel surcharge cannot be "
+            f"Invoice {reference}: this invoice states no fuel surcharge, so the fuel cannot be "
+            "verified from the document. A $0.00 fuel figure here would mean 'not stated', "
+            "not 'no fuel billed'."
+        )
+    if not invoice["linehaul"]:
+        warnings.append(
+            f"Invoice {reference}: no linehaul was read, so the fuel surcharge cannot be "
             "reconciled against an approved rate."
         )
     if invoice["linehaul"] and invoice["fuel_amount"] and invoice["billed_total"]:
@@ -593,6 +609,12 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
     invoice["source_cells"] = mapped.get("_source_cells") or raw.get("_source_cells") or {}
     if row_number is not None:
         invoice["source_cells"] = {**invoice["source_cells"], "row": row_number}
+    bridge = mapped.get("_bridge") or raw.get("_bridge")
+    if bridge:
+        invoice["bridge"] = bridge
+    components = mapped.get("_components") or raw.get("_components")
+    if components:
+        invoice["components"] = components
     if warnings:
         invoice["warnings"] = warnings
     invoice["fingerprint"] = fingerprint(invoice)
@@ -624,6 +646,10 @@ def _map_fields(raw: dict) -> dict[str, Any]:
         mapped[target] = value
     if raw.get("_source_cells"):
         mapped["_source_cells"] = raw["_source_cells"]
+    if raw.get("_bridge"):
+        mapped["_bridge"] = raw["_bridge"]
+    if raw.get("_components"):
+        mapped["_components"] = raw["_components"]
     return mapped
 
 

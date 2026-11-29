@@ -17,3 +17,21 @@
 .approveinline label{display:flex;flex-direction:column;gap:3px;font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
 .approveinline input{border:1px solid var(--rule);border-radius:5px;padding:5px 6px;font-size:11px;width:92px}
 .approveinline .link{align-self:flex-end}
+/* The reconciliation bridge: the arithmetic behind a billed total, with the
+   cell each component came from. */
+.bridgewrap{margin-top:12px;padding-top:11px;border-top:1px solid var(--rule)}
+.bridge{border:1px solid var(--rule);border-radius:8px;background:var(--surface);padding:12px 14px}
+.bridgehead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:9px;font-size:11px}
+.bridgehead b{color:var(--ink);font-size:11px}
+.bridgehead .badge{text-transform:none;letter-spacing:0}
+.bridgetable{width:100%;border-collapse:collapse;white-space:normal}
+.bridgetable td{padding:6px 0;border-bottom:1px solid #edf0ed;font-size:11px;color:var(--secondary)}
+.bridgetable td:last-child{padding-left:16px}
+.bridgetable .bridgeamount{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--ink);font-weight:600}
+.bridgetable .bridgetotal td{border-bottom:0;border-top:1px solid var(--rule);font-weight:700;color:var(--ink);padding-top:8px}
+.bridgetable .cellref{font-family:ui-monospace,SFMono-Regular,monospace;font-size:9px;color:var(--muted);margin-left:7px;background:#f4f5f3;border-radius:3px;padding:1px 4px;white-space:nowrap}
+.bridge .reviewwarn{margin-top:9px}
+.bridgetoggle{margin-top:5px}
+.bridgerow td{white-space:normal;background:#fbfcfa;border-bottom:1px solid var(--rule);padding:12px 11px}
+.bridgerow .bridge{border:0;padding:0;background:transparent}
+@media(max-width:620px){.bridgetable .cellref{display:block;margin-left:0;margin-top:3px;width:fit-content}}

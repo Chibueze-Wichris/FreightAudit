@@ -36,11 +36,23 @@ For lightweight tests, run from `backend`: `pip install -r requirements.txt pyte
 In the app, register the single-user workspace, open **Contracts**, enter `Northstar Freight` as the carrier and upload `examples/northstar-sample-rate-sheet.pdf`. Verify the proposed 20% rate and approve it. Then go to **Audits** and preview/confirm `examples/demo-invoices.csv`. It should show a fuel variance and a possible duplicate; both records are intentionally synthetic.
 
 ## Ingestion fixtures
-`examples/demo-invoices.csv` is a flat table. `examples/visual-invoice-template.csv` is a visual template (title block, metadata, line items, totals) that exercises the document reader. `examples/someka-invoice-export.csv` is a real template export — two party blocks side by side, a discount and a VAT rate, and a total that only reconciles if you apply both. `examples/fuel-surcharge-tariff-93000.pdf` is a published fuel surcharge tariff.
+`examples/demo-invoices.csv` is a flat table. `examples/visual-invoice-template.csv` is a visual template (title block, metadata, line items, totals) that exercises the document reader. `examples/someka-invoice-export.csv` is a real template export — two party blocks side by side, a discount and a VAT rate, and a total that only reconciles if you apply both. `examples/someka-invoice-template.xlsx` is a **reconstruction** of that export as a formula-driven workbook (the original upload is not on disk); it exercises the formula and number-format paths the CSV cannot. `examples/fuel-surcharge-tariff-93000.pdf` is a published fuel surcharge tariff.
 
 Upload the flat CSV and the template export to see the two paths; the preview panel shows which reader was used and why.
 
 The template export should read as **one** invoice: `INV-2023-008`, Swift Logistics, 2023-07-15, $2,116.13, with $2,025.00 of freight lines. The carrier is read from the payment recipient, and the preview asks you to confirm it.
+
+The preview also shows the **reconciliation bridge** — the arithmetic behind the total, with the cell each component came from:
+
+```
+Freight line items        $2,025.00    Invoice!H18:H22
+Discount (5%)             − $101.25    Invoice!H33
+Subtotal                  $1,923.75    Invoice!H34
+VAT (10% of the subtotal)   $192.38    Invoice!H35
+Billed total              $2,116.13    Invoice!H36
+```
+
+The bridge is built from the document's own numbers and then checked. If the components do not add up, the gap is named and the bridge says it does not reconcile; a rate is never bent to make the arithmetic work. The fuel column reads "not stated" on this invoice, because the document says nothing about fuel — which is not the same as billing no fuel.
 
 The tariff should propose its own terms — tariff 93000, effective 2026-03-26, USD$0.0060 per mile plus a flat fee per carload — rather than a percentage of the linehaul.
 

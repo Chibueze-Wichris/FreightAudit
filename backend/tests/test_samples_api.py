@@ -18,7 +18,11 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-os.environ.setdefault("DATABASE_URL", "sqlite:///./test_samples.db")
+# One shared API test database. `app.db` reads this once, when it is first
+# imported, so a per-file name would only apply to whichever module the
+# test runner happened to import first. Each module resets the schema
+# in its own fixture, so the files cannot see each other's rows.
+os.environ.setdefault("DATABASE_URL", "sqlite:///./test_api.db")
 os.environ.setdefault("JWT_SECRET", "test-secret-not-for-production")
 
 from app import llm  # noqa: E402

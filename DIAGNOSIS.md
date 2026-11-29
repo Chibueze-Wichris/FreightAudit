@@ -528,3 +528,113 @@ Reproduced end to end against running servers, with `DISABLE_AI=1` (no provider 
    status 422  no_invoice_recognised -> No invoice could be identified in this sheet...
    hint: Include a grand total / amount due and an invoice number (or PRO/BOL) in the sheet.
 ```
+
+---
+
+# Part 2 — Round 4–5: the right total, and the arithmetic nobody could see
+
+Round 3 read the invoice's *fields* correctly. It still gave the reviewer two things they
+could not check: a total that was a cent off the workbook's own, and a total with no visible
+explanation of how it was made up.
+
+## 13. The total was a cent off, and the reason was Python
+
+**Symptom** — the XLSX path reported `$2,116.12`. The workbook shows `$2,116.13`.
+
+The workbook stores `2116.125`. That is exactly representable neither in binary floating
+point nor on a decimal line, so the stored value is really `2116.124999999999999…`, and:
+
+```
+>>> round(2116.125, 2)
+2116.12        # Python rounds halves to even
+```
+
+A spreadsheet rounds that half **up**:
+
+```
+ROUND(2116.125, 2) = 2116.13
+```
+
+## 14. The number format was being thrown away
+
+A workbook cell stores a value and a format *separately*. `2116.125` under `$#,##0.00`
+displays as `$2,116.13`; `0.05` under `0.0%` displays as `5%`. The reader was taking the
+stored value and ignoring the format, which lost two things at once:
+
+* the total, which needed the format's rounding; and
+* the rates — a `5.0%` discount was stored as `0.05` and read as `0.05%`, an order of
+  magnitude out, so the bridge could not have been built even if it had been attempted.
+
+## 15. The fix
+
+* `fields.round_half_up()` / `fields.round_money()` — halves go up, after normalising to the
+  15 significant digits a spreadsheet works with. Normalising first matters: without it the
+  binary noise in `2025 * 0.95 * 1.10` tips the exact half the wrong way.
+* `numberformat.display_text()` — renders a cell the way Excel renders it: value and format
+  together, percent scaling, thousands separators, currency affixes, negative parentheses.
+* `layout.py` renders each cell through its format and evaluates formula cells locally, then
+  formats the result.
+
+## 16. The arithmetic was never shown
+
+Even with the total right, the preview said "linehaul $2,025.00, fuel $0.00, total
+$2,116.13" — three numbers that do not reconcile for a reader. The document actually says:
+
+```
+items              $2,025.00
+less 5% discount   − $101.25
+subtotal           $1,923.75
+plus 10% VAT       + $192.38      (192.375 exactly)
+total              $2,116.13
+```
+
+`reconcile.build_bridge()` now assembles that from the document's own numbers and checks it.
+Three properties matter:
+
+* it uses the tax basis the document's total actually supports, and says which basis it
+  used ("VAT (10% of the subtotal)");
+* it never forces a rate to fit — a stated tax that cannot produce the total is reported
+  instead of applied; and
+* an unexplained residual is shown as "Other charges (not itemised)" *and* clears the
+  reconciling flag, because a bridge that only adds up because a number was moved is worse
+  than no bridge.
+
+The bridge is rebuilt server-side at audit time from the components the reader found, so a
+bridge edited in the browser cannot become the stored truth.
+
+## 17. `$0.00` fuel was a claim the document had not made
+
+The invoice states no fuel figure at all. The preview showed `$0.00` fuel, which reads as
+"fuel was checked and was zero" — a different claim from "this document says nothing about
+fuel". `fuel_stated` now records which of the two is true, an absent figure produces an
+explicit unverifiable-fuel warning, and that warning is persisted with the invoice so the
+audit shows "Not fully checked" rather than a clean result.
+
+## 18. Verification
+
+134 backend tests pass (1 deprecation warning); pyflakes, TypeScript and `next build` are
+clean. Reproduced over HTTP through the frontend proxy:
+
+```
+preview   INV-2023-008 | Swift Logistics | 2023-07-15 | 2116.13 | fuel_stated False
+bridge    Freight line items        2025.00   Invoice!H18:H22
+          Discount (5%)             -101.25   Invoice!H33
+          Subtotal                  1923.75   Invoice!H34
+          VAT (10% of the subtotal)   192.38   Invoice!H35
+          Billed total              2116.13   Invoice!H36
+          reconciles: true
+stored    the same bridge, and the unverifiable-fuel note
+```
+
+## 19. What this does not fix
+
+* The exact uploaded `.xlsx` is no longer on disk.
+  `examples/someka-invoice-template.xlsx` is a faithful **reconstruction** rebuilt from the
+  exact CSV export with the template's formulas and formats restored. Both paths agree field
+  for field, but the reconstruction is not the original bytes.
+* `examples/sumeka-style-template.xlsx` is a synthetic fixture, not the user's workbook. It
+  reads `2116.12` because *that file* stores `2116.12`; the reader is reporting it
+  faithfully. It must never be presented as the user's invoice.
+* The tax *basis* is inferred from which basis reconciles, because the document states the
+  rate but not what it applies to. The bridge names the basis it used rather than implying
+  the invoice stated it.

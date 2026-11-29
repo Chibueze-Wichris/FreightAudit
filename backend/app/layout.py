@@ -50,9 +50,19 @@ from dataclasses import dataclass, field
 
 from openpyxl import load_workbook
 
-from .fields import cell_text, header_key, parse_amount, parse_date, parse_percent, split_label
+from .fields import (
+    cell_text,
+    header_key,
+    parse_amount,
+    parse_date,
+    parse_percent,
+    round_money,
+    split_label,
+)
 from .formulas import FormulaBook
+from .numberformat import display_text
 from .parties import find_issuer
+from .reconcile import build_bridge
 
 MAX_SHEETS = 5
 MAX_ROWS = 20000
@@ -252,6 +262,20 @@ class _RowPlan:
 # --------------------------------------------------------------------------
 
 
+def _cell_text(value, number_format: str | None = None) -> str:
+    """Render a cell the way Excel renders it, format included.
+
+    A workbook stores a number and a format separately. `2116.125` under
+    `$#,##0.00` is displayed as `$2,116.13`, and `0.05` under `0.0%` is
+    displayed as `5.0%`. Reading the raw number instead of the displayed one
+    produced a total of $2,116.12 on a $2,116.13 invoice and read a 5%
+    discount rate as 0.05%. See `numberformat.py`.
+    """
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return display_text(value, number_format)
+    return cell_text(value)
+
+
 def grids_from_xlsx(content: bytes) -> list[Grid]:
     """Read every sheet into a text grid, computing formula totals locally.
 
@@ -290,8 +314,8 @@ def grids_from_xlsx(content: bytes) -> list[Grid]:
                     if value is None and (title, row_index, column_index) in book.formulas:
                         evaluated = book.numeric(title, row_index, column_index)
                         if evaluated is not None:
-                            value = round(evaluated, 6)
-                    cells.append(cell_text(value))
+                            value = evaluated
+                    cells.append(_cell_text(value, cell.number_format))
                 rows.append(cells)
             grids.append(Grid(name=title, cells=rows))
 
@@ -557,6 +581,7 @@ def _read_block(grid: Grid, rows: list[tuple[int, list[str]]]) -> dict | None:
     setter: dict[str, str] = {}
     rates: dict[str, float] = {}
     items: list[tuple[str, float]] = []
+    item_cells: list[str] = []
     item_total = 0.0
 
     for plan in plans:
@@ -580,7 +605,7 @@ def _read_block(grid: Grid, rows: list[tuple[int, list[str]]]) -> dict | None:
             continue
 
         if plan.kind == "item":
-            label, amount = _item_label_and_amount(plan, table)
+            label, amount, amount_column = _item_label_and_amount(plan, table)
             if amount is None:
                 continue
             if _is_deduction(header_key(label)):
@@ -589,6 +614,10 @@ def _read_block(grid: Grid, rows: list[tuple[int, list[str]]]) -> dict | None:
             else:
                 items.append((label, amount))
                 item_total += amount
+            # Remember where the line items came from, so the bridge can point
+            # a reviewer at the cells behind its first line.
+            if amount_column is not None:
+                item_cells.append(grid.cell_ref(plan.index, amount_column))
             continue
 
         # Metadata: read the facts, never the money.
@@ -611,10 +640,15 @@ def _read_block(grid: Grid, rows: list[tuple[int, list[str]]]) -> dict | None:
                 percent = parse_percent(value)
                 if percent is not None:
                     rates["discount"] = percent
+                    sources["discount_rate"] = grid.cell_ref(plan.index, column)
             elif key in ("vat_rate", "tax_rate", "tax_percent"):
                 percent = parse_percent(value)
                 if percent is not None:
                     rates["tax"] = percent
+                    sources["tax_rate"] = grid.cell_ref(plan.index, column)
+                    # Keep the document's own word for the tax, so the bridge
+                    # says "VAT" where the invoice says "VAT Rate".
+                    rates["tax_label"] = "VAT" if key.startswith("vat") else "Tax"
 
     if "carrier" not in scalar:
         issuer = find_issuer(rows, grid.cell_ref)
@@ -622,15 +656,18 @@ def _read_block(grid: Grid, rows: list[tuple[int, list[str]]]) -> dict | None:
             scalar["carrier"], sources["carrier"] = issuer.name, issuer.source
             scalar["_carrier_basis"] = issuer.basis
 
-    return _assemble(grid, rows, scalar, sources, items, item_total, rates)
+    return _assemble(grid, rows, scalar, sources, items, item_total, rates, item_cells)
 
 
-def _item_label_and_amount(plan: _RowPlan, table: _ItemTable) -> tuple[str, float | None]:
-    """The name and the money of one line item.
+def _item_label_and_amount(plan: _RowPlan, table: _ItemTable) -> tuple[str, float | None, int | None]:
+    """The name, the money, and the money's column of one line item.
 
     The header row says which column describes the item and which column holds
     the amount, so "2 | Pallets | FR001 | Domestic Shipping | 150.00 | 300.00"
     is an item called "Domestic Shipping" for 300.00 -- not one called "Pallets".
+
+    The column comes back too, so the reconciliation bridge can point at the
+    cell the amount was actually read from rather than guess.
     """
     label = plan.label
     if table.description_column is not None:
@@ -640,13 +677,14 @@ def _item_label_and_amount(plan: _RowPlan, table: _ItemTable) -> tuple[str, floa
             if described:
                 label = described
     amount = plan.amount
+    amount_column = table.amount_column
     if table.amount_column is not None:
         column = table.amount_column
         if column < len(plan.row):
             parsed = parse_amount(cell_text(plan.row[column]))
             if parsed is not None:
                 amount = parsed
-    return label, amount
+    return label, amount, amount_column
 
 
 def _is_rate_row(plan: _RowPlan) -> bool:
@@ -663,6 +701,31 @@ def _is_deduction(key: str) -> bool:
 def _key_is_grand(key: str) -> bool:
     """A grand total always wins over an earlier, smaller total."""
     return key.startswith(("grand", "total_due", "amount_due", "balance_due", "invoice_total"))
+
+
+def _range_ref(cells: list[str]) -> str:
+    """One reference for a run of cells: the first and the last.
+
+    A reviewer wants to know where the line items came from, not to click
+    through five separate cells, so a contiguous run reads as "Sheet!H5:H9".
+    When the cells are not contiguous the whole list is shown instead, because
+    a range would then point at rows that are not part of the total.
+    """
+    if not cells:
+        return ""
+    if len(cells) == 1:
+        return cells[0]
+    first_sheet, _, first_ref = cells[0].rpartition("!")
+    last_sheet, _, last_ref = cells[-1].rpartition("!")
+    if first_sheet != last_sheet:
+        return ", ".join(cells)
+    first_col = "".join(ch for ch in first_ref if ch.isalpha())
+    last_col = "".join(ch for ch in last_ref if ch.isalpha())
+    first_row = int("".join(ch for ch in first_ref if ch.isdigit()) or 0)
+    last_row = int("".join(ch for ch in last_ref if ch.isdigit()) or 0)
+    if first_col == last_col and last_row - first_row + 1 == len(cells):
+        return f"{first_sheet}!{first_col}{first_row}:{last_col}{last_row}"
+    return ", ".join(cells)
 
 
 def _label_field(key: str) -> str | None:
@@ -717,17 +780,17 @@ def _row_amount(row: list[str]) -> float | None:
     return loose[-1] if loose else None
 
 
-def _assemble(grid, rows, scalar, sources, items, item_total, rates) -> dict | None:
+def _assemble(grid, rows, scalar, sources, items, item_total, rates, item_cells) -> dict | None:
     """Turn collected metadata and item lines into one candidate invoice row."""
     reference = _as_text(scalar.get("reference")) or _search(rows, _REFERENCE_PATTERN)
     total = parse_amount(scalar.get("billed_total"))
     subtotal = parse_amount(scalar.get("subtotal"))
     if total in (None, 0.0):
         if subtotal not in (None, 0.0):
-            total = round(subtotal, 2)
+            total = round_money(subtotal)
             sources.setdefault("billed_total", sources.get("subtotal", "subtotal"))
         elif items:
-            total = round(item_total, 2)
+            total = round_money(item_total)
             sources.setdefault("billed_total", "sum of item amounts")
 
     linehaul, linehaul_source = _linehaul(items)
@@ -774,6 +837,47 @@ def _assemble(grid, rows, scalar, sources, items, item_total, rates) -> dict | N
             f"({linehaul:,.2f})."
         )
 
+    # Where each component came from, so the bridge can cite its evidence.
+    evidence = {
+        "items": _range_ref(item_cells),
+        "subtotal": sources.get("subtotal", ""),
+        "discount": sources.get("discount_rate", ""),
+        "tax": sources.get("tax_rate", ""),
+        "total": sources.get("billed_total", ""),
+    }
+
+    # The bridge from the line items to the billed total, so a reviewer can
+    # see what makes up the total instead of taking it on trust.
+    bridge = build_bridge(
+        items_total=item_total,
+        subtotal=subtotal,
+        discount_rate=rates.get("discount"),
+        tax_rate=rates.get("tax"),
+        total=total,
+        linehaul=linehaul,
+        tax_label=rates.get("tax_label") or "Tax",
+        evidence=evidence,
+    )
+    if bridge:
+        notes.extend(bridge["notes"])
+        if not bridge["reconciles"]:
+            notes.append(
+                "The components read from this invoice do not add up to its billed total."
+            )
+
+    # The components themselves travel with the row, so the API can rebuild
+    # the bridge from the document's own numbers instead of trusting the
+    # bridge that comes back from the browser.
+    components = {
+        "item_total": round_money(item_total) if item_total else None,
+        "subtotal": round_money(subtotal) if subtotal else None,
+        "discount_rate": rates.get("discount"),
+        "tax_rate": rates.get("tax"),
+        "tax_label": rates.get("tax_label") or "Tax",
+        "linehaul": round_money(linehaul) if linehaul else None,
+        "evidence": evidence,
+    }
+
     return {
         "reference": reference or "",
         "carrier": _as_text(scalar.get("carrier")) or "",
@@ -791,6 +895,8 @@ def _assemble(grid, rows, scalar, sources, items, item_total, rates) -> dict | N
         "_rates": rates,
         "_item_total": item_total,
         "_subtotal": subtotal,
+        "_bridge": bridge,
+        "_components": components,
     }
 
 
@@ -818,7 +924,7 @@ def _linehaul(items: list[tuple[str, float]]) -> tuple[float | None, str]:
         found = True
     if not found:
         return None, ""
-    return round(total, 2), "sum of the freight line items"
+    return round_money(total), "sum of the freight line items"
 
 
 def _is_fuel_label(key: str) -> bool:

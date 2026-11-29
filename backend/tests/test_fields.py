@@ -9,6 +9,7 @@ import pytest
 from openpyxl import Workbook
 
 from app import llm
+from app.notes import texts  # noqa: E402
 from app.fields import cell_text, header_key, parse_amount, parse_date, parse_percent
 from app.ingest import fingerprint, parse_upload
 from app.ingest_errors import UnsupportedFile
@@ -137,4 +138,4 @@ def test_unreadable_formula_totals_still_explain_themselves(monkeypatch):
     assert result.blocking_issues
     hints = " ".join(h for issue in result.blocking_issues for h in issue.hints)
     assert "re-save" in hints.lower() or "formula" in hints.lower()
-    assert any("formula" in w.lower() for w in result.warnings)
+    assert any("formula" in w.lower() for w in texts(result.warnings))

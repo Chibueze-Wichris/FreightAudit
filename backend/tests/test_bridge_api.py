@@ -30,6 +30,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite:///./test_api.db")
 os.environ.setdefault("JWT_SECRET", "test-secret-not-for-production")
 
 from app.db import Base, engine  # noqa: E402
+from app.notes import texts  # noqa: E402
 from app.main import app  # noqa: E402
 
 PASSWORD = "correct-horse-battery"
@@ -149,7 +150,7 @@ def test_the_preview_says_when_fuel_cannot_be_verified(client, auth):
     body = preview_workbook(client, auth)
 
     row = body["rows"][0]
-    warnings = " ".join(row.get("warnings", []))
+    warnings = " ".join(texts(row.get("warnings")))
     assert "no fuel surcharge" in warnings
     assert "not stated" in warnings
 
@@ -160,5 +161,34 @@ def test_a_missing_fuel_note_is_stored_with_the_invoice(client, auth):
 
     invoices = client.get("/audits", headers=auth).json()
     stored = [i for i in invoices if i["reference"] == "INV-2023-008"][-1]
-    notes = " ".join(stored["notes"])
+    notes = " ".join(texts(stored["notes"]))
     assert "no fuel surcharge" in notes
+
+
+def test_a_stored_note_keeps_what_it_asks_of_the_reviewer(client, auth):
+    """A "confirm this" ask is still an ask once the preview is gone.
+
+    The preview graded its notes so a reviewer could tell an open question
+    from a limit on what could be checked. Storing only the words threw that
+    away: the queue then showed a question and a fact in the same voice.
+    """
+    body = preview_workbook(client, auth)
+    client.post("/audits", headers=auth, json={"file_name": "someka.xlsx", "rows": body["rows"]})
+
+    invoices = client.get("/audits", headers=auth).json()
+    stored = [i for i in invoices if i["reference"] == "INV-2023-008"][-1]
+    stored_notes = stored["notes"]
+    assert stored_notes, "the notes must survive the round trip"
+
+    kinds = {n["kind"] for n in stored_notes}
+    assert kinds <= {"confirm", "unverifiable", "note"}, stored_notes
+    assert "confirm" in kinds, stored_notes
+
+    by_text = " ".join(texts(stored_notes))
+    assert "party being billed" in by_text
+    assert "no fuel surcharge" in by_text
+
+    fuel_note = next(n for n in stored_notes if "no fuel surcharge" in n["text"])
+    assert fuel_note["kind"] == "unverifiable", fuel_note
+    carrier_note = next(n for n in stored_notes if "party being billed" in n["text"])
+    assert carrier_note["kind"] == "confirm", carrier_note

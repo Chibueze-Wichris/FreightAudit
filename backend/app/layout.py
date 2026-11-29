@@ -60,6 +60,7 @@ from .fields import (
     split_label,
 )
 from .formulas import FormulaBook
+from .notes import CONFIRM, NOTE, UNVERIFIABLE, note
 from .numberformat import display_text
 from .parties import find_issuer
 from .reconcile import build_bridge
@@ -226,7 +227,6 @@ class Grid:
 
     name: str
     cells: list[list[str]]
-    warnings: list[str] = field(default_factory=list)
     formula_cells: int = 0
     unevaluated: list[str] = field(default_factory=list)
 
@@ -825,16 +825,22 @@ def _assemble(grid, rows, scalar, sources, items, item_total, rates, item_cells)
     if carrier_basis:
         sources["carrier_basis"] = carrier_basis
 
-    notes: list[str] = []
+    notes: list[dict] = []
     if carrier_basis:
         notes.append(
-            f"The carrier was identified from the document: {carrier_basis} "
-            f"({_as_text(scalar.get('carrier'))}). Confirm it is the party being billed."
+            note(
+                f"The carrier was identified from the document: {carrier_basis} "
+                f"({_as_text(scalar.get('carrier'))}). Confirm it is the party being billed.",
+                CONFIRM,
+            )
         )
     if linehaul_source.startswith("sum of"):
         notes.append(
-            f"The invoice does not name a linehaul; it is the sum of the freight line items "
-            f"({linehaul:,.2f})."
+            note(
+                f"The invoice does not name a linehaul; it is the sum of the freight line items "
+                f"({linehaul:,.2f}).",
+                NOTE,
+            )
         )
 
     # Where each component came from, so the bridge can cite its evidence.
@@ -858,12 +864,15 @@ def _assemble(grid, rows, scalar, sources, items, item_total, rates, item_cells)
         tax_label=rates.get("tax_label") or "Tax",
         evidence=evidence,
     )
-    if bridge:
-        notes.extend(bridge["notes"])
-        if not bridge["reconciles"]:
-            notes.append(
-                "The components read from this invoice do not add up to its billed total."
+    if bridge and not bridge["reconciles"]:
+        # The bridge's own notes explain the gap; the row only has to say
+        # that there is one, so the two do not repeat each other.
+        notes.append(
+            note(
+                "The components read from this invoice do not add up to its billed total.",
+                UNVERIFIABLE,
             )
+        )
 
     # The components themselves travel with the row, so the API can rebuild
     # the bridge from the document's own numbers instead of trusting the
@@ -892,6 +901,7 @@ def _assemble(grid, rows, scalar, sources, items, item_total, rates, item_cells)
         "_source_cells": sources,
         "_warnings": notes,
         "_linehaul_source": linehaul_source,
+        "_linehaul_derived": linehaul_source.startswith("sum of"),
         "_rates": rates,
         "_item_total": item_total,
         "_subtotal": subtotal,

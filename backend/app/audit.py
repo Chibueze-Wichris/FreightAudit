@@ -23,6 +23,8 @@ The fuel rule follows the shape of the approved terms:
 """
 from decimal import ROUND_HALF_UP, Decimal
 
+from .notes import NOTE, UNVERIFIABLE, note
+
 
 def cents(value) -> float:
     return float(Decimal(str(value or 0)).quantize(Decimal(".01"), rounding=ROUND_HALF_UP))
@@ -61,14 +63,17 @@ def audit_invoice(invoice: dict, contract: dict, prior_fingerprints: set[str]) -
     return out
 
 
-def unchecked_rules(invoice: dict, contract: dict) -> list[str]:
+def unchecked_rules(invoice: dict, contract: dict) -> list[dict]:
     """The rules that could not be applied to this invoice, and why.
 
     An invoice with no findings is only reassuring if the rules actually ran.
     This says which did not, so the audit list can show "not fully checked"
     rather than a clean-looking row.
+
+    Each note carries its kind, so a rule that could not run is read as a
+    limit on what was checked rather than as a fault in the invoice.
     """
-    notes: list[str] = []
+    notes: list[dict] = []
     terms = contract.get("terms") or {}
     if not terms:
         return notes
@@ -80,23 +85,32 @@ def unchecked_rules(invoice: dict, contract: dict) -> list[str]:
     invoice_date = invoice.get("invoice_date") or ""
     if effective and invoice_date and invoice_date < effective:
         notes.append(
-            f"The approved terms took effect on {effective}, and this invoice is dated "
-            f"{invoice_date}, so no approved terms were in force for it."
+            note(
+                f"The approved terms took effect on {effective}, and this invoice is dated "
+                f"{invoice_date}, so no approved terms were in force for it.",
+                NOTE,
+            )
         )
         return notes
 
     if terms.get("fuel_per_mile") is not None:
         if not (invoice.get("miles") or 0) > 0:
             notes.append(
-                "The approved terms charge a fuel surcharge per mile, and this invoice does "
-                "not state the miles travelled, so the surcharge could not be checked."
+                note(
+                    "The approved terms charge a fuel surcharge per mile, and this invoice does "
+                    "not state the miles travelled, so the surcharge could not be checked.",
+                    UNVERIFIABLE,
+                )
             )
         return notes
 
     if terms.get("fuel_percent") is not None and not (invoice.get("linehaul") or 0) > 0:
         notes.append(
-            "The approved terms charge a fuel surcharge as a percentage of the linehaul, and "
-            "this invoice does not state a linehaul, so the surcharge could not be checked."
+            note(
+                "The approved terms charge a fuel surcharge as a percentage of the linehaul, and "
+                "this invoice does not state a linehaul, so the surcharge could not be checked.",
+                UNVERIFIABLE,
+            )
         )
     return notes
 

@@ -28,6 +28,7 @@ os.environ.setdefault("JWT_SECRET", "test-secret-not-for-production")
 from app import llm  # noqa: E402
 from app.db import Base, engine  # noqa: E402
 from app.main import app  # noqa: E402
+from app.notes import texts  # noqa: E402
 
 PASSWORD = "correct-horse-battery"
 EXAMPLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "examples")
@@ -141,7 +142,7 @@ def test_an_invoice_older_than_the_tariff_says_the_rule_did_not_run(client, auth
     invoices = client.get("/audits", headers=auth).json()
     stored = [i for i in invoices if i["reference"] == "CB-OLD-1"][0]
     assert stored["notes"], "a rule that could not run must be reported"
-    assert "2026-03-26" in stored["notes"][0]
+    assert "2026-03-26" in texts(stored["notes"])[0]
 
 
 def test_a_per_mile_contract_checks_the_miles_of_an_invoice(client, auth):
@@ -183,4 +184,4 @@ def test_an_invoice_without_miles_says_the_surcharge_could_not_be_checked(client
     invoices = client.get("/audits", headers=auth).json()
     stored = [i for i in invoices if i["reference"] == "CB-NOMILES-1"][0]
     assert stored["notes"], "the rule could not run and must say so"
-    assert "miles" in stored["notes"][0]
+    assert "miles" in texts(stored["notes"])[0]

@@ -34,4 +34,30 @@
 .bridgetoggle{margin-top:5px}
 .bridgerow td{white-space:normal;background:#fbfcfa;border-bottom:1px solid var(--rule);padding:12px 11px}
 .bridgerow .bridge{border:0;padding:0;background:transparent}
+/* The preview: the arithmetic and the warnings sit beside the invoice they
+   are about, so the row can be checked without leaving it. */
+.previewrow td{vertical-align:top}
+.previewtotal{font-weight:650;color:var(--ink)}
+.previewdetail td{white-space:normal;background:#fbfcfa;border-bottom:1px solid var(--rule);padding:12px 11px}
+.previewdetail .bridge{border:0;padding:0;background:transparent}
+.previewdetail .rowwarnings{margin-top:10px;padding-top:9px;border-top:1px solid var(--rule)}
+/* Notes, graded by what they ask of the reviewer. A question that needs an
+   answer and a limit on what could be checked are both amber; a neutral fact
+   about how the file was read is not. */
+.notes{list-style:none;margin:0;padding:0}
+.note{display:flex;gap:8px;align-items:baseline;padding:4px 0;font-size:10px;line-height:1.45;color:var(--secondary)}
+.notelabel{flex:0 0 auto;font-size:8px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:2px 5px;border-radius:3px;background:#f0f2f0;color:var(--muted);white-space:nowrap}
+.note.confirm .notelabel,.note.unverifiable .notelabel{background:#fbf2e3;color:var(--warn)}
+.note.confirm .notetext,.note.unverifiable .notetext{color:var(--warn)}
+.notetext{min-width:0}
+/* A note on a queue row: one line, the label first, so a question that
+   still needs an answer is visible without opening the detail row. */
+.queuenote{display:flex;gap:6px;align-items:baseline;font-size:9px;line-height:1.45;color:var(--secondary);margin-top:3px;max-width:320px}
+.queuenote .notetext{min-width:0}
+.queuenote.confirm,.queuenote.unverifiable{color:var(--warn)}
+.warncount{display:inline-block;margin-left:7px;font-size:9px;color:var(--warn);background:#fbf2e3;border-radius:4px;padding:2px 5px;font-weight:700;letter-spacing:.02em;white-space:nowrap}
+.readnotes{margin:10px 0 0;font-size:10px;color:var(--muted)}
+.readnotes b{display:block;color:var(--secondary);font-size:10px;margin-bottom:4px}
+.readnotes ul{list-style:none;margin:0;padding:0}
+.readnotes li{padding:2px 0;line-height:1.45}
 @media(max-width:620px){.bridgetable .cellref{display:block;margin-left:0;margin-top:3px;width:fit-content}}

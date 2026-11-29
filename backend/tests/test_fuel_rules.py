@@ -87,15 +87,16 @@ def test_a_rule_that_cannot_be_applied_is_reported():
     notes = unchecked_rules(invoice(miles=0), contract(fuel_per_mile=0.006))
 
     assert notes, "a rule that cannot run must be reported"
-    assert "per mile" in notes[0]
-    assert "miles" in notes[0]
+    assert "per mile" in notes[0]["text"]
+    assert "miles" in notes[0]["text"]
+    assert notes[0]["kind"] == "unverifiable", "a rule that could not run is a limit, not a fault"
 
 
 def test_a_percentage_contract_without_a_linehaul_is_reported():
     notes = unchecked_rules(invoice(linehaul=0), contract(fuel_percent=20))
 
     assert notes
-    assert "linehaul" in notes[0]
+    assert "linehaul" in notes[0]["text"]
 
 
 def test_terms_that_take_effect_later_do_not_apply_to_an_earlier_invoice():
@@ -106,8 +107,8 @@ def test_terms_that_take_effect_later_do_not_apply_to_an_earlier_invoice():
     )
 
     assert notes
-    assert "2026-03-26" in notes[0]
-    assert "2023-07-15" in notes[0]
+    assert "2026-03-26" in notes[0]["text"]
+    assert "2023-07-15" in notes[0]["text"]
 
 
 def test_terms_in_force_on_the_invoice_date_are_checked():

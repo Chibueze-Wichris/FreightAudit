@@ -320,14 +320,16 @@ Return a JSON array of objects, each with:
 - "carrier": string (carrier or vendor name)
 - "invoice_date": string (YYYY-MM-DD format)
 - "billed_total": number (total amount billed)
-- "linehaul": number (base freight charge, or 0 if not listed)
-- "fuel_amount": number (fuel surcharge amount, or 0 if not listed)
-- "fuel_percent": number (fuel surcharge %, or 0 if not listed)
+- "linehaul": number (base freight charge, or null if not listed)
+- "fuel_amount": number (fuel surcharge amount, or null if not listed)
+- "fuel_percent": number (fuel surcharge %, or null if not listed)
+- "fuel_stated": boolean (true only if the document prints a fuel surcharge figure, even $0.00; false if the document does not mention fuel)
 - "lane": string (origin-destination, or "")
 - "source_page": integer (1-based page number)
 
 Copy figures exactly as printed. Do not add charges that are not in the text.
-If a value is missing, use 0 for numbers and "" for strings.
+A fuel surcharge the document does not print is null, not 0: a 0 would claim
+"no fuel was billed" when the document says nothing about fuel at all.
 
 Document:
 {snippet[:15000]}
@@ -353,9 +355,10 @@ Each object must have these keys:
 - "carrier": string (carrier, logistics company, or vendor name)
 - "invoice_date": string (YYYY-MM-DD format)
 - "billed_total": number (grand total / total amount billed)
-- "linehaul": number (base freight charge, or 0 if not listed)
-- "fuel_amount": number (fuel surcharge amount, or 0 if not listed)
-- "fuel_percent": number (fuel surcharge %, or 0 if not listed)
+- "linehaul": number (base freight charge, or null if not listed)
+- "fuel_amount": number (fuel surcharge amount, or null if not listed)
+- "fuel_percent": number (fuel surcharge %, or null if not listed)
+- "fuel_stated": boolean (true only if the sheet prints a fuel surcharge figure, even $0.00; false if the sheet does not mention fuel)
 - "lane": string (origin-destination, or "")
 
 Spreadsheet text:

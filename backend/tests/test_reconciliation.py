@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import layout  # noqa: E402
 from app.fields import normalise, round_half_up, round_money  # noqa: E402
 from app.ingest import parse_upload  # noqa: E402
+from app.notes import texts  # noqa: E402
 from app.numberformat import display_text  # noqa: E402
 from app.reconcile import build_bridge  # noqa: E402
 
@@ -208,9 +209,37 @@ def test_an_invoice_that_states_no_fuel_says_so():
 
     invoice = result.invoices[0]
     assert invoice["fuel_stated"] is False
-    warnings = " ".join(invoice.get("warnings", []))
+    warnings = " ".join(texts(invoice.get("warnings")))
     assert "no fuel surcharge" in warnings
     assert "not stated" in warnings
+
+
+def test_every_note_carries_the_kind_it_asks_for():
+    """A note that needs an answer is not the same as a neutral fact.
+
+    The invoice preview used to render all three of its notes identically in
+    amber, so a reviewer could not tell which one needed them.
+    """
+    from app.ingest import parse_upload
+
+    with open(INVOICE_XLSX, "rb") as handle:
+        result = parse_upload("someka-invoice-template.xlsx", handle.read())
+
+    notes = result.invoices[0]["warnings"]
+    assert all(n["kind"] in ("confirm", "unverifiable", "note") for n in notes), notes
+
+    by_text = " ".join(texts(notes))
+    assert "Confirm it is the party being billed" in by_text
+    assert "does not name a linehaul" in by_text
+    assert "no fuel surcharge" in by_text
+
+    # The carrier needs a person to answer; the derived linehaul is a fact.
+    carrier_note = next(n for n in notes if "party being billed" in n["text"])
+    linehaul_note = next(n for n in notes if "does not name a linehaul" in n["text"])
+    fuel_note = next(n for n in notes if "no fuel surcharge" in n["text"])
+    assert carrier_note["kind"] == "confirm"
+    assert linehaul_note["kind"] == "note"
+    assert fuel_note["kind"] == "unverifiable"
 
 
 def test_an_invoice_that_states_zero_fuel_is_not_flagged():
@@ -223,7 +252,69 @@ def test_an_invoice_that_states_zero_fuel_is_not_flagged():
     invoice = result.invoices[0]
     assert invoice["fuel_stated"] is True
     assert invoice["fuel_amount"] == 0.0
-    assert "no fuel surcharge" not in " ".join(invoice.get("warnings", []))
+    assert "no fuel surcharge" not in " ".join(texts(invoice.get("warnings")))
+
+
+def test_an_ai_read_that_says_no_fuel_is_not_shown_as_zero():
+    """The AI is asked for null, not 0, when the document has no fuel line.
+
+    A 0 here would claim "no fuel was billed" when the document says nothing
+    about fuel at all -- the same lie the local readers avoid.
+    """
+    from app.ingest import IngestionResult, _accept_rows
+
+    result = IngestionResult(file_name="invoice.pdf", engine="pdf")
+    _accept_rows(
+        result,
+        [
+            {
+                "reference": "INV-PDF-1",
+                "carrier": "Acme Freight",
+                "invoice_date": "2023-07-15",
+                "billed_total": 1000.0,
+                "linehaul": 1000.0,
+                "fuel_amount": None,
+                "fuel_percent": None,
+                "fuel_stated": False,
+                "fingerprint": "pdf-1",
+            }
+        ],
+        engine="pdf",
+    )
+
+    invoice = result.invoices[0]
+    assert invoice["fuel_stated"] is False
+    warnings = " ".join(texts(invoice.get("warnings")))
+    assert "no fuel surcharge" in warnings
+
+
+def test_a_file_level_warning_is_graded_too():
+    """A note about the file says the same thing a note about a row does.
+
+    The file-level list and the row-level list are read in the same panel,
+    so a note that needs an answer cannot look like a neutral fact in one
+    of them and a question in the other.
+    """
+    from app.ingest import IngestionResult
+
+    result = IngestionResult(file_name="book.xlsx", engine="document")
+    result.warnings.append(
+        {
+            "text": "This workbook calculates 12 of its amounts with formulas.",
+            "kind": "unverifiable",
+        }
+    )
+
+    file_warnings = result.review_warnings()
+    assert file_warnings, "the file-level warning must survive"
+    assert file_warnings[0]["kind"] == "unverifiable"
+    assert file_warnings[0]["text"].startswith("This workbook calculates")
+
+    # A row's own warnings belong to that row, not to the file list.
+    result.invoices.append({"reference": "INV-1", "warnings": [{"text": "row note", "kind": "note"}]})
+    assert [w["text"] for w in result.review_warnings()] == [
+        "This workbook calculates 12 of its amounts with formulas."
+    ]
 
 
 def test_the_bridge_keeps_its_evidence():

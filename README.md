@@ -19,6 +19,7 @@ A file is read as either a **flat table** (header row plus invoice rows) or a **
 - A metadata row is never a charge: a phone number, address, or account number in the issuer block cannot be summed into a billed total.
 - Ambiguous dates are read day-first and flagged for review.
 - Problems are scoped: a row that could not be read is reported against that row, and a file-level problem is reported against the file. An invoice with a total but no linehaul is flagged `unverifiable_fuel`, so it cannot be mistaken for a clean audit.
+- Notes are graded by what they ask of the reviewer, and shown that way: **Confirm** (a person must decide something), **Not verified** (something could not be checked from the document), and **Note** (a neutral fact about how the file was read). The grade is kept when the invoice is stored, so a "confirm the billed party" question is still a question in the audit queue.
 - Editable dispute text can be exported as PDF; claims are not sent. No accessorial, date-tier, fuel-index lookup, or multi-tenant isolation.
 
 ## Run locally (PostgreSQL)
@@ -53,6 +54,18 @@ Billed total              $2,116.13    Invoice!H36
 ```
 
 The bridge is built from the document's own numbers and then checked. If the components do not add up, the gap is named and the bridge says it does not reconcile; a rate is never bent to make the arithmetic work. The fuel column reads "not stated" on this invoice, because the document says nothing about fuel — which is not the same as billing no fuel.
+
+The preview is a table row with an expandable detail row: the row carries what the reviewer scans (reference, carrier, date, linehaul, fuel, total) and the detail row carries the bridge and the notes. On this invoice the notes are:
+
+```
+Confirm       The carrier was identified from the document: named as the payment recipient
+              (Swift Logistics). Confirm it is the party being billed.
+Note          The invoice does not name a linehaul; it is the sum of the freight line items.
+Not verified  Invoice INV-2023-008: this invoice states no fuel surcharge, so the fuel
+              cannot be checked against the approved terms.
+```
+
+Each row is a table row, and each note says whether it needs an answer, is a limit on what could be checked, or is just a fact about how the file was read. A PDF read by hosted AI follows the same rules: the extraction prompt asks for `null` when the document states no fuel figure, because inventing a `$0.00` would make an unchecked invoice look checked.
 
 The tariff should propose its own terms — tariff 93000, effective 2026-03-26, USD$0.0060 per mile plus a flat fee per carload — rather than a percentage of the linehaul.
 

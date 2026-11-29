@@ -26,9 +26,10 @@ from sqlalchemy.orm import Session
 from . import contracts, models as m
 from .audit import audit_invoice, cents, unchecked_rules
 from .db import Base, SessionLocal, engine, ensure_columns
-from .fields import carrier_key
+from .fields import carrier_key, round_money
 from .ingest import MAX_BYTES, parse_upload
 from .ingest_errors import IngestIssue
+from .reconcile import build_bridge
 
 Base.metadata.create_all(bind=engine)
 ensure_columns()
@@ -276,7 +277,10 @@ def run_audit(req: AuditRequest, s: Session = Depends(db), user: m.User = Depend
             reference=str(row["reference"]).strip()[:120],
             carrier=str(row["carrier"]).strip()[:200],
             invoice_date=str(row.get("invoice_date") or "")[:20],
-            billed_total=float(row["billed_total"]),
+            # The total is rounded the way a spreadsheet rounds it, so a total
+            # that arrives from the browser cannot reintroduce banker's
+            # rounding on its way into the database.
+            billed_total=round_money(row["billed_total"]),
             linehaul=float(row.get("linehaul") or 0),
             fuel_amount=float(row.get("fuel_amount") or 0),
             fuel_percent=float(row.get("fuel_percent") or 0),
@@ -288,6 +292,15 @@ def run_audit(req: AuditRequest, s: Session = Depends(db), user: m.User = Depend
             # Carry the preview's own notes forward: an invoice whose fuel
             # surcharge could not be checked must not look like a clean audit.
             notes=[str(note)[:300] for note in (row.get("warnings") or [])][:10],
+            # The reconciliation bridge is evidence, so it is stored with the
+            # invoice rather than recomputed and possibly forgotten. It is
+            # rebuilt here from the document's own components, so a bridge
+            # edited in the browser cannot become the stored truth.
+            bridge=_clean_bridge(
+                row.get("bridge"),
+                _rebuild_bridge(row),
+                float(row["billed_total"]),
+            ),
         )
         prior = {
             inv.fingerprint
@@ -347,6 +360,7 @@ def list_audits(s: Session = Depends(db), user: m.User = Depends(actor)):
                 "billed_total": invoice.billed_total,
                 "file_name": invoice.file_name,
                 "notes": invoice.notes or [],
+                "bridge": invoice.bridge or {},
                 "findings": [finding_out(f, invoice) for f in findings],
             }
         )
@@ -360,6 +374,80 @@ def _page_number(value) -> int:
     except (TypeError, ValueError):
         return 1
     return number if number > 0 else 1
+
+
+def _rebuild_bridge(row: dict) -> dict:
+    """Rebuild the bridge from the components the reader found.
+
+    The row carries the components it read out of the document -- the item
+    sum, the subtotal, the discount and tax rates, and the cell each came
+    from. Rebuilding here means the stored bridge is derived from the
+    document rather than from whatever the browser sent back.
+    """
+    components = row.get("components") or {}
+    if not isinstance(components, dict):
+        return {}
+    try:
+        total = float(row.get("billed_total"))
+    except (TypeError, ValueError):
+        return {}
+    return build_bridge(
+        items_total=components.get("item_total"),
+        subtotal=components.get("subtotal"),
+        discount_rate=components.get("discount_rate"),
+        tax_rate=components.get("tax_rate"),
+        total=total,
+        linehaul=components.get("linehaul"),
+        tax_label=components.get("tax_label") or "Tax",
+        evidence=components.get("evidence") or {},
+    ) or {}
+
+
+def _clean_bridge(value, rebuilt: dict | None = None, billed_total: float | None = None) -> dict:
+    """Keep only the shape of a bridge the app itself produced.
+
+    The bridge arrives from the browser, so it is untrusted input. When the
+    row carries the components the reader found, the bridge is rebuilt from
+    those instead. Nothing here can invent an amount: a line without a real
+    number is dropped rather than defaulted to zero, and the total of the
+    stored bridge is the invoice's own billed total, so the two cannot drift
+    apart.
+    """
+    source = rebuilt if rebuilt else value
+    if not isinstance(source, dict):
+        return {}
+    lines = []
+    for line in source.get("lines") or []:
+        if not isinstance(line, dict):
+            continue
+        try:
+            amount = float(line.get("amount"))
+        except (TypeError, ValueError):
+            continue
+        label = str(line.get("label") or "").strip()[:120]
+        if not label:
+            continue
+        lines.append(
+            {
+                "label": label,
+                "amount": round_money(amount),
+                "kind": str(line.get("kind") or "other")[:40],
+                "source": str(line.get("source") or "")[:120],
+            }
+        )
+    try:
+        total = float(source.get("total"))
+    except (TypeError, ValueError):
+        total = None
+    if billed_total is not None:
+        # The bridge has to describe the total that was actually billed.
+        total = round_money(billed_total)
+    return {
+        "lines": lines,
+        "total": round_money(total) if total is not None else None,
+        "reconciles": bool(source.get("reconciles")),
+        "notes": [str(note)[:300] for note in (source.get("notes") or [])][:10],
+    }
 
 
 def finding_out(f: m.Finding, invoice: m.Invoice) -> dict:

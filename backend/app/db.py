@@ -14,6 +14,7 @@ class Base(DeclarativeBase): pass
 _ADDED_COLUMNS = (
     ("invoices", "notes", "TEXT"),
     ("invoices", "miles", "REAL"),
+    ("invoices", "bridge", "TEXT"),
 )
 
 

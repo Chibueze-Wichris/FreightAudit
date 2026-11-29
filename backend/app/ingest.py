@@ -639,16 +639,30 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
                 UNVERIFIABLE,
             )
         )
+    bridge = mapped.get("_bridge") or raw.get("_bridge")
     if invoice["linehaul"] and invoice["fuel_amount"] and invoice["billed_total"]:
         implied = invoice["linehaul"] + invoice["fuel_amount"]
         if abs(implied - invoice["billed_total"]) > 0.02:
-            warnings.append(
-                note(
-                    f"Invoice {reference}: linehaul + fuel ({implied:,.2f}) differs from the billed total "
-                    f"({invoice['billed_total']:,.2f}); other charges may not be itemised.",
-                    NOTE,
+            # When the bridge itemises the difference, the reviewer should be
+            # told what it is made of, not warned that it might be missing.
+            itemised = _bridge_extras(bridge, implied)
+            if itemised:
+                warnings.append(
+                    note(
+                        f"Invoice {reference}: linehaul + fuel ({implied:,.2f}) is less than the billed "
+                        f"total ({invoice['billed_total']:,.2f}). The difference is itemised as "
+                        f"{itemised}.",
+                        NOTE,
+                    )
                 )
-            )
+            else:
+                warnings.append(
+                    note(
+                        f"Invoice {reference}: linehaul + fuel ({implied:,.2f}) differs from the billed total "
+                        f"({invoice['billed_total']:,.2f}); other charges may not be itemised.",
+                        NOTE,
+                    )
+                )
 
     invoice["lane"] = _text(mapped.get("lane"))
     invoice["source_page"] = _coerce_page(mapped.get("source_page"))
@@ -658,6 +672,7 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
     bridge = mapped.get("_bridge") or raw.get("_bridge")
     if bridge:
         invoice["bridge"] = bridge
+
     components = mapped.get("_components") or raw.get("_components")
     if components:
         invoice["components"] = components
@@ -705,6 +720,29 @@ def _map_fields(raw: dict) -> dict[str, Any]:
 def _text(value) -> str:
     text = cell_text(value)
     return re.sub(r"\s+", " ", text)[:200]
+
+
+def _bridge_extras(bridge: dict | None, implied: float) -> str:
+    """The bridge lines that make up the difference between the money named
+    on the invoice and the total it billed.
+
+    Only used when the bridge reconciles: then these lines are the whole of
+    the difference, and naming them is more use to a reviewer than a warning
+    that something might be missing.
+    """
+    if not bridge or not bridge.get("reconciles"):
+        return ""
+    parts: list[str] = []
+    for entry in bridge.get("lines") or []:
+        kind = entry.get("kind")
+        if kind not in ("minimum", "charge", "tax", "other"):
+            continue
+        amount = float(entry.get("amount") or 0)
+        if abs(amount) < 0.01:
+            continue
+        label = entry.get("label") or kind
+        parts.append(f"{label} ({amount:,.2f})")
+    return "; ".join(parts)
 
 
 def _coerce_page(value) -> int:

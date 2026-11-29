@@ -1,0 +1,18 @@
+Carrier,CROSSROADS FREIGHT LINES
+Invoice #,INV-204471
+Invoice Date,03/11/2026
+PRO Number,847-2201-6634
+Ship Date,03/04/2026
+Bill To,Acme Fixtures Co.
+Terms,Net 30
+Shipment,Charlotte NC 28206 to Columbus OH 43215
+Weight,800 lbs
+Class,100
+Line Item,Calculation,Amount
+Published Base Rate,Class 100 800 lbs,310.00
+Negotiated Discount,65% off published base,-201.50
+Discounted Base Charge,310.00 minus 201.50,108.50
+Minimum Charge Applied,Below 185.00 minimum - floor applies,185.00
+Fuel Surcharge,22% of the 185.00 base,40.70
+Liftgate Accessorial,Flat fee carrier tariff,95.00
+TOTAL DUE,,320.70

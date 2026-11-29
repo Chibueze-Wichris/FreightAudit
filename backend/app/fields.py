@@ -157,13 +157,17 @@ _MONTHS = {
 }
 
 
-def parse_date(value) -> tuple[str | None, bool]:
+def parse_date(value, day_first: bool | None = None) -> tuple[str | None, bool]:
     """Return `(iso_date, ambiguous)` for a date-ish value.
 
     `ambiguous` is True when the text could be read day-first or month-first
     (e.g. `02/11/2026`). The value is parsed day-first, which is the convention
     in this workspace's locale; the caller surfaces a warning so a reviewer can
     correct it rather than silently trusting the guess.
+
+    `day_first` is what the document itself says about its own dates: `False`
+    when the document writes them month-first, which is how US invoices are
+    written. It only matters for a date that is ambiguous on its own.
     """
     if value is None or isinstance(value, bool):
         return None, False
@@ -188,7 +192,40 @@ def parse_date(value) -> tuple[str | None, bool]:
     named = _parse_named_month(text)
     if named:
         return named, False
-    return _parse_numeric(text)
+    return _parse_numeric(text, day_first)
+
+
+def date_order(values) -> bool | None:
+    """Whether the numeric dates in a document read month-first or day-first.
+
+    A date like `03/11/2026` cannot be resolved on its own. The document can
+    usually resolve it: a date whose first number is above 12 can only be
+    month-first, and a date whose second number is above 12 can only be
+    day-first. US invoices write their dates month-first.
+
+    Returns `True` for month-first, `False` for day-first, and `None` when
+    the document does not say.
+    """
+    month_first = False
+    day_first = False
+    for value in values:
+        text = str(value or "").strip()
+        parts = [part for part in _SEPARATORS.split(text) if part]
+        if len(parts) != 3 or not all(part.isdigit() for part in parts):
+            continue
+        if len(parts[0]) == 4:
+            continue
+        first, second = int(parts[0]), int(parts[1])
+        if first > 12 and second <= 12:
+            month_first = True
+        elif second > 12 and first <= 12:
+            day_first = True
+    if month_first and not day_first:
+        return True
+    if day_first and not month_first:
+        return False
+    return None
+
 
 
 def _parse_iso(text: str) -> str | None:
@@ -218,7 +255,7 @@ def _parse_named_month(text: str) -> str | None:
     return _iso(_full_year(int(year)), month, int(day))
 
 
-def _parse_numeric(text: str) -> tuple[str | None, bool]:
+def _parse_numeric(text: str, day_first: bool | None = None) -> tuple[str | None, bool]:
     parts = [p for p in _SEPARATORS.split(text) if p]
     if len(parts) != 3 or not all(p.isdigit() for p in parts):
         return None, False
@@ -232,6 +269,9 @@ def _parse_numeric(text: str) -> tuple[str | None, bool]:
     if second > 12 and first <= 12:
         iso = _iso(year, first, second)
         return iso, iso is None
+    if day_first is False:
+        # The document writes its dates month-first.
+        return _iso(year, first, second), True
     return _iso(year, second, first), True  # day-first by locale; caller warns
 
 

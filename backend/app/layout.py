@@ -52,6 +52,7 @@ from openpyxl import load_workbook
 
 from .fields import (
     cell_text,
+    date_order,
     header_key,
     parse_amount,
     parse_date,
@@ -177,6 +178,23 @@ _ITEM_COLUMN_WORDS = {
 
 # Labels whose value is a deduction rather than a charge.
 _DEDUCTION_LABELS = {"discount", "discounts", "rebate", "credit", "discount_amount", "allowance"}
+
+# A minimum charge is a floor: the base cannot fall below it. LTL invoices
+# state the floor as its own row, and everything charged after it -- fuel,
+# accessorials -- is applied to the raised amount rather than to the
+# discounted base. The row is a floor, not another charge, so it is not added
+# to the line items.
+_MINIMUM_WORDS = ("minimum charge", "minimum linehaul", "minimum rate", "minimum amount", "minimum")
+
+# A row that restates the running total of the rows above it -- "Discounted
+# Base Charge", "Net Charge" -- is a checkpoint, not a charge. Counting it as
+# a charge is how a bridge ends up explaining a total twice. The words are
+# written the way `header_key` writes a label, so the match is exact.
+_DERIVED_TOTAL_WORDS = (
+    "discounted_base", "discounted_charge", "discounted_amount", "net_charge", "net_amount",
+    "subtotal", "sub_total",
+)
+
 
 # Carrier labels that only apply when no specific carrier label was found. A
 # template that says "Carrier: Northstar Freight" must not be overruled by a
@@ -418,16 +436,40 @@ def read_documents(grid: Grid) -> list[dict]:
 
 
 def _split_blocks(grid: Grid) -> list[list[tuple[int, list[str]]]]:
-    """Split a sheet at each new invoice reference, so multi-invoice sheets work."""
+    """Split a sheet at each new invoice reference, so multi-invoice sheets work.
+
+    A reference label only starts a new invoice once the current one has been
+    closed out by its total. A single invoice often states more than one
+    identifier -- an invoice number *and* a PRO number, or a BOL number --
+    and splitting on the second one would separate the header that names the
+    carrier and the date from the rows that carry the money.
+    """
     blocks: list[list[tuple[int, list[str]]]] = [[]]
     seen_reference = False
+    closed = False
     for index, row in grid.non_empty_rows():
         if _is_reference_label(row):
-            if seen_reference and blocks[-1]:
+            if seen_reference and blocks[-1] and closed:
                 blocks.append([])
+                closed = False
             seen_reference = True
         blocks[-1].append((index, row))
+        if _is_totals_row(row):
+            closed = True
     return [b for b in blocks if b]
+
+
+def _is_totals_row(row: list[str]) -> bool:
+    """Does this row state a total, a subtotal, or a footer?"""
+    for value in row:
+        key = header_key(value)
+        if not key:
+            continue
+        if key in _FOOTER_LABELS:
+            return True
+        if _label_field(key) in ("billed_total", "subtotal"):
+            return True
+    return False
 
 
 def _is_reference_label(row: list[str]) -> bool:
@@ -583,6 +625,8 @@ def _read_block(grid: Grid, rows: list[tuple[int, list[str]]]) -> dict | None:
     items: list[tuple[str, float]] = []
     item_cells: list[str] = []
     item_total = 0.0
+    charges: list[tuple[str, float, str]] = []
+    floor_seen = False
 
     for plan in plans:
         if plan.kind == "totals":
@@ -608,18 +652,44 @@ def _read_block(grid: Grid, rows: list[tuple[int, list[str]]]) -> dict | None:
             label, amount, amount_column = _item_label_and_amount(plan, table)
             if amount is None:
                 continue
-            if _is_deduction(header_key(label)):
-                items.append((label, -abs(amount)))
-                item_total -= abs(amount)
-            else:
-                items.append((label, amount))
-                item_total += amount
+            key = header_key(label)
+            if _is_fuel_label(key):
+                # The percentage is often in the description beside the
+                # label -- "Fuel surcharge | 22% of the base | 40.70" -- so
+                # the whole row is read, not just the label.
+                percent = re.search(r"(\d+(?:\.\d+)?)\s*(?:%|percent)", " ".join(plan.row), re.I)
+                if percent and rates.get("fuel_percent") is None:
+                    rates["fuel_percent"] = float(percent.group(1))
+            if _is_minimum_charge(key):
+                # The floor. It is not a charge on top of the base; it is the
+                # base, raised. The bridge shows the raise as its own line.
+                scalar["minimum_charge"] = amount
+                sources["minimum_charge"] = grid.cell_ref(plan.index, amount_column) if amount_column is not None else ""
+                floor_seen = True
+                continue
+            if _is_derived_total(key):
+                # A checkpoint that restates the rows above it. The document
+                # states the amount; it is not another charge to add.
+                if "subtotal" not in scalar:
+                    scalar["subtotal"] = amount
+                    sources["subtotal"] = grid.cell_ref(plan.index, amount_column) if amount_column is not None else ""
+                continue
+            if _is_deduction(key):
+                amount = -abs(amount)
+            if floor_seen:
+                # Everything after the floor is charged on the raised base, so
+                # it is kept apart from the line items that made the base.
+                charges.append(
+                    (label, amount, grid.cell_ref(plan.index, amount_column) if amount_column is not None else "")
+                )
+                continue
+            items.append((label, amount))
+            item_total += amount
             # Remember where the line items came from, so the bridge can point
             # a reviewer at the cells behind its first line.
             if amount_column is not None:
                 item_cells.append(grid.cell_ref(plan.index, amount_column))
             continue
-
         # Metadata: read the facts, never the money.
         for key, value, column in plan.pairs:
             target = _label_field(key)
@@ -656,7 +726,7 @@ def _read_block(grid: Grid, rows: list[tuple[int, list[str]]]) -> dict | None:
             scalar["carrier"], sources["carrier"] = issuer.name, issuer.source
             scalar["_carrier_basis"] = issuer.basis
 
-    return _assemble(grid, rows, scalar, sources, items, item_total, rates, item_cells)
+    return _assemble(grid, rows, scalar, sources, items, item_total, rates, item_cells, charges)
 
 
 def _item_label_and_amount(plan: _RowPlan, table: _ItemTable) -> tuple[str, float | None, int | None]:
@@ -692,6 +762,25 @@ def _is_rate_row(plan: _RowPlan) -> bool:
     if plan.key in ("discount_rate", "vat_rate", "tax_rate", "rate", "percentage", "percent"):
         return True
     return any(key in ("discount_rate", "vat_rate", "tax_rate") for key, _v, _c in plan.pairs)
+
+
+def _is_minimum_charge(key: str) -> bool:
+    """Is this row a minimum charge -- a floor the base cannot fall below?"""
+    if not key:
+        return False
+    if "minimum" not in key:
+        return False
+    # "Minimum Charge Applied", "Minimum Linehaul Charge", "Minimum Amount".
+    # A row that merely mentions a minimum in passing ("Minimum 48 hours")
+    # is not a floor, so the word has to be attached to an amount.
+    return any(word in key for word in ("charge", "linehaul", "rate", "amount", "applied", "freight"))
+
+
+def _is_derived_total(key: str) -> bool:
+    """Is this row a restatement of the rows above it rather than a charge?"""
+    if not key:
+        return False
+    return any(word in key for word in _DERIVED_TOTAL_WORDS)
 
 
 def _is_deduction(key: str) -> bool:
@@ -780,7 +869,7 @@ def _row_amount(row: list[str]) -> float | None:
     return loose[-1] if loose else None
 
 
-def _assemble(grid, rows, scalar, sources, items, item_total, rates, item_cells) -> dict | None:
+def _assemble(grid, rows, scalar, sources, items, item_total, rates, item_cells, charges=None) -> dict | None:
     """Turn collected metadata and item lines into one candidate invoice row."""
     reference = _as_text(scalar.get("reference")) or _search(rows, _REFERENCE_PATTERN)
     total = parse_amount(scalar.get("billed_total"))
@@ -796,7 +885,11 @@ def _assemble(grid, rows, scalar, sources, items, item_total, rates, item_cells)
     linehaul, linehaul_source = _linehaul(items)
     fuel = parse_amount(scalar.get("fuel_amount"))
     fuel_percent = parse_percent(scalar.get("fuel_percent"))
-    for label, amount in items:
+    if fuel_percent is None and rates.get("fuel_percent") is not None:
+        fuel_percent = float(rates["fuel_percent"])
+    # A charge that sits after a minimum charge is still a charge: fuel is
+    # often charged on the raised base, so it is looked for in both groups.
+    for label, amount in list(items) + [(entry[0], entry[1]) for entry in (charges or [])]:
         key = header_key(label)
         if fuel is None and _is_fuel_label(key):
             fuel = amount
@@ -806,9 +899,25 @@ def _assemble(grid, rows, scalar, sources, items, item_total, rates, item_cells)
             if percent:
                 fuel_percent = float(percent.group(1))
 
-    date_text, _ = parse_date(scalar.get("invoice_date"))
+    notes: list[dict] = []
+    # The document usually says how it writes its dates: a date whose first
+    # number is above 12 can only be month-first. When the document does not
+    # say, the US convention is used, because these are US invoices -- and
+    # the reviewer is told the date was a judgment call.
+    order = date_order([cell for _index, row in rows for cell in row])
+    day_first = (not order) if order is not None else False
+    date_text, date_ambiguous = parse_date(scalar.get("invoice_date"), day_first=day_first)
     if date_text is None:
-        date_text, _ = parse_date(_search(rows, _DATE_PATTERN))
+        date_text, date_ambiguous = parse_date(_search(rows, _DATE_PATTERN), day_first=day_first)
+    if date_ambiguous and date_text:
+        notes.append(
+            note(
+                f"The invoice date {scalar.get('invoice_date') or _search(rows, _DATE_PATTERN)!r} "
+                "could be read as a day or a month. It was read as "
+                f"{date_text} (month first, the US convention). Confirm it.",
+                UNVERIFIABLE,
+            )
+        )
 
     if total in (None, 0.0) and linehaul in (None, 0.0) and fuel in (None, 0.0):
         return None  # nothing financial here: not an invoice block
@@ -825,7 +934,6 @@ def _assemble(grid, rows, scalar, sources, items, item_total, rates, item_cells)
     if carrier_basis:
         sources["carrier_basis"] = carrier_basis
 
-    notes: list[dict] = []
     if carrier_basis:
         notes.append(
             note(
@@ -863,6 +971,8 @@ def _assemble(grid, rows, scalar, sources, items, item_total, rates, item_cells)
         linehaul=linehaul,
         tax_label=rates.get("tax_label") or "Tax",
         evidence=evidence,
+        minimum_charge=parse_amount(scalar.get("minimum_charge")),
+        charges=charges,
     )
     if bridge and not bridge["reconciles"]:
         # The bridge's own notes explain the gap; the row only has to say

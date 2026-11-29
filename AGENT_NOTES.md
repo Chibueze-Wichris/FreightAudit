@@ -153,3 +153,43 @@ Three decisions are worth keeping:
 
 The empty proposal now carries every term key as `None`, so the shape of a
 proposal does not depend on whether anything was read.
+
+## The LTL invoice shape
+
+A LTL invoice is not a spreadsheet of freight lines. It states a published
+base rate, takes a negotiated discount off it, checks the result against a
+minimum charge, and applies fuel and accessorials to whatever base
+survives. `examples/ltl-minimum-charge-sample.csv` is that shape, drawn
+from the annotated invoice published with *The Complete Guide to LTL
+Shipping*.
+
+Four things had to change to read it, and each is a decision worth keeping.
+
+- **A minimum charge is a floor, not a charge.** The document states the
+  base the charges are applied to. Where that base sits above the discounted
+  subtotal, the difference is the floor being applied, and the bridge shows
+  it as its own line (`kind: minimum`) instead of hiding it in a residual.
+  `tests/test_ltl_invoice_shapes.py` holds the arithmetic.
+- **A row that restates the rows above it is a checkpoint.** "Discounted
+  Base Charge" is the base the discount produced, not another charge. It is
+  the subtotal, and it is not added to the line items.
+- **A charge after the floor is still a charge.** Fuel is charged on the
+  *raised* base, so it sits after the minimum charge rather than among the
+  line items. It is kept apart from the items that made the base, and the
+  fuel is looked for in both groups.
+- **A document may state more than one identifier.** An invoice number *and*
+  a PRO number are the same invoice. The sheet was being split at the second
+  reference label, which separated the header naming the carrier and the
+  date from the rows carrying the money. A reference label now starts a new
+  invoice only once the current one has been closed by its total.
+
+Two smaller fixes came out of the same document:
+
+- **A phrase is not a party.** "Flat fee carrier tariff" contains
+  "carrier", so a word list read it as a company name. A company name does
+  not run its words together in sentence case: it is written in capitals
+  throughout, or with every word capitalised.
+- **The document usually says how it writes its dates.** A date whose first
+  number is above 12 can only be month-first. When the document does not
+  say, the US convention is used and the reviewer is told the date was a
+  judgment call.

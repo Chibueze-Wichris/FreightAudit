@@ -35,6 +35,7 @@ from __future__ import annotations
 import re
 from datetime import date
 
+from . import documents
 from .fields import header_key, parse_amount, parse_date, parse_percent
 
 # Every term key a proposal may carry, and what it means when it is absent.
@@ -121,11 +122,25 @@ def propose_terms(pages: list[tuple[int, str]], carrier: str = "") -> dict:
         **{key: None for key in TERM_KEYS},
         "review_required": True,
         "method": "none",
-        "summary": (
-            "No fuel surcharge terms could be read from this document. "
-            "Enter the approved rate by hand, or upload a rate sheet this reader recognises."
-        ),
+        "summary": _no_terms_summary(pages),
     }
+
+
+def _no_terms_summary(pages: list[tuple[int, str]]) -> str:
+    """Explain an empty proposal, and say what the document turned out to be.
+
+    "No fuel surcharge terms could be read" is true of every document this
+    reader does not recognise, and on its own it tells the reviewer nothing
+    about the file they uploaded. Naming the kind of document does.
+    """
+    kind = documents.classify(pages)
+    summary = "No fuel surcharge terms could be read from this document."
+    if kind.kind != "unknown":
+        summary += f" It looks like {kind.label}."
+    summary += (
+        " Enter the approved rate by hand, or upload a rate sheet this reader recognises."
+    )
+    return summary
 
 
 # --------------------------------------------------------------------------

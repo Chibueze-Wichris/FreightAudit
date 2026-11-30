@@ -146,16 +146,22 @@ def _embedded_candidates(text: str):
 
 
 def unwrap_rows(payload: dict | list | None) -> list[dict] | None:
-    """Normalise a model payload to a list of invoice objects."""
+    """Normalise a model payload to a list of invoice objects.
+
+    Returns None when the payload has no recognisable shape -- the read
+    failed. Returns an *empty* list when the payload is a well-formed
+    answer that holds no invoices. The two mean different things to a
+    reader: a document that contains no invoice is not a document that
+    could not be read, and collapsing them makes the reader think the
+    tool is broken.
+    """
     if isinstance(payload, list):
-        rows = [r for r in payload if isinstance(r, dict)]
-        return rows or None
+        return [r for r in payload if isinstance(r, dict)]
     if isinstance(payload, dict):
         for key in ("invoices", "rows", "data", "results", "line_items"):
             value = payload.get(key)
             if isinstance(value, list):
-                rows = [r for r in value if isinstance(r, dict)]
-                return rows or None
+                return [r for r in value if isinstance(r, dict)]
         if any(k in payload for k in ("reference", "billed_total", "total", "carrier")):
             return [payload]
     return None
@@ -486,6 +492,10 @@ Return a JSON array of objects, each with:
 Copy figures exactly as printed. Do not add charges that are not in the text.
 A fuel surcharge the document does not print is null, not 0: a 0 would claim
 "no fuel was billed" when the document says nothing about fuel at all.
+If the document contains no invoice at all -- a tariff, a rate sheet, a price
+list, a blank form, or a bill of lading -- return []. An empty array is the
+answer to "there is no invoice here"; it is not an error, and it must not be
+returned as one.
 
 Document:
 {snippet[:15000]}

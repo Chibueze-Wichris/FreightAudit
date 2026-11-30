@@ -182,3 +182,28 @@ export function PreviewTable({preview,busy,expanded,onToggle,onConfirm}:PreviewT
     {preview.count>rows.length&&<small className="muted">Showing the first {rows.length} of {preview.count} rows. Confirming audits all {preview.count}.</small>}
   </div>;
 }
+
+// The problems and notes a reviewer sees after choosing a file.
+//
+// The heading is the part that matters. A file that was read and turns out
+// to hold no invoice is not a problem with the read, and saying "1 problem
+// reading this file" would blame the file for something the reader did not
+// do. The three outcomes -- a failed read, a file with no invoice in it,
+// and rows that could not be imported -- each get their own heading.
+export function UploadIssues({fileIssues,rowIssues}:{fileIssues:PreviewIssue[];rowIssues:PreviewIssue[]}){
+  const blocking=fileIssues.filter(i=>i.blocking).length;
+  const fileHeading=!blocking
+    ? 'Notes on this read'
+    : fileIssues.some(i=>i.code==='not_an_invoice')
+      ? 'This file holds no invoice to audit'
+      : `${blocking} problem${blocking===1?'':'s'} reading this file`;
+  const rowBlocking=rowIssues.filter(i=>i.blocking).length;
+  return <>
+    {fileIssues.length>0&&<div className="issues" role="alert"><b>{fileHeading}</b><ul>{fileIssues.slice(0,6).map((i,k)=><IssueItem key={k} issue={i}/>)}</ul>{fileIssues.length>6&&<small className="muted">{fileIssues.length-6} more</small>}</div>}
+    {rowIssues.length>0&&<div className="issues" role="status"><b>{rowBlocking?`${rowBlocking} row${rowBlocking===1?'':'s'} not imported`:'Notes on rows'}</b><ul>{rowIssues.slice(0,6).map((i,k)=><IssueItem key={k} issue={i}/>)}</ul>{rowIssues.length>6&&<small className="muted">{rowIssues.length-6} more</small>}</div>}
+  </>;
+}
+
+function IssueItem({issue}:{issue:PreviewIssue}){
+  return <li><span className="badge warning">{issue.code.replace(/_/g,' ')}</span>{issue.field?<code>{issue.field}</code>:null}{issue.row?<small>row {issue.row}</small>:null}{issue.message}{issue.hints&&issue.hints.length>0&&<ul className="hints">{issue.hints.map((h,j)=><li key={j}>{h}</li>)}</ul>}</li>;
+}

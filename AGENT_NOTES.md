@@ -124,6 +124,46 @@ scratchpad that keeps the reasoning honest across a long session.
   still runs `6db8741` (the previous merge) until this lands on `main`.
 - Then: backend suite, TypeScript, build, commit, push.
 
+## The documents that are not invoices
+
+The upload box is asked to read more than invoices. A marine terminal
+tariff, a fuel surcharge programme, a federal supply schedule price list and
+a blank government voucher all arrive at the same place, and every one of
+them used to get the same sentence: "PDF text was readable but no invoice
+fields could be extracted", with the hint "The AI provider could not read
+this document. Try a text-based PDF".
+
+Both halves of that were wrong. The provider had read the file perfectly --
+it had answered "there is no invoice here", which is the correct answer --
+and the text *was* text-based, so suggesting a different PDF was advice
+that could not help.
+
+- **An empty answer is not a failed read.** `unwrap_rows` collapsed an
+  empty list into `None`, so "the document holds no invoice" and "the
+  provider failed" arrived at the reader as the same event. They are now
+  different answers, and they are different issues in the response.
+- **A document is named, with the words that decided it.** `app/documents.py`
+  classifies a document from its own text: a terminal tariff, a fuel
+  surcharge tariff, a federal price list, a government voucher form,
+  government instructions, a bill of lading, or an invoice. The answer
+  carries the phrases it matched, so the call can be checked and corrected.
+- **The title region settles it; the rest of the document only scores.** A
+  rules tariff has a section on bills of lading, and the instructions for
+  completing a voucher repeat the form's own captions. Those are evidence
+  of what a document talks about, not of what it is.
+- **A classification never extracts anything.** It only explains a result,
+  so a wrong call produces a slightly wrong sentence rather than a wrong
+  invoice. That is what makes a phrase-based judgement acceptable here.
+- **An invoice-shaped document that could not be read is still a failed
+  read.** If the document looks like an invoice and the provider found
+  none, the provider has not read it properly, and the message says that
+  rather than calling it "not an invoice".
+
+The eleven documents in `SOURCES.md` were uploaded to the running app to
+check this. All eleven are named correctly. The classifier's tests quote
+the real opening text of each, so the classification is pinned without
+keeping five megabytes of published PDFs in the repository.
+
 ## Where the deployed app stands
 
 PRs #17 to #20 are merged; `main` is at `10b816d` and both Vercel

@@ -67,6 +67,17 @@ day, which is a different arithmetic entirely.
 cost-per and a continuation sheet — a government form where the money is not
 in a freight-style table at all.
 
+And why #13 is not the same thing as #16: **the blank form and the FAR
+instructions are not invoices, but a completed SF 1034 is.** The FAR calls
+the form the "process-form of invoice" (FAR 1232.905-70(a)), and a filled-in
+one claims money in quantity × unit price = amount — it is billing evidence,
+and refusing it would refuse the very document this app exists to audit.
+The reader tells the two apart by whether the page carries the payee's own
+figures: a voucher number with a value, a date written next to the voucher's
+own date caption, or an amount the payee entered. The form's own printed
+figures — the "$1.00" beside two equals signs, "Revised October 1987", the
+numbered notes at the foot — are the form's, and do not count.
+
 ---
 
 ## 4. Warehouse and storage schedules
@@ -170,7 +181,7 @@ invoice, and the app now says so — by name, with the words that decided it.
 | 9 | Port Houston Tariff No. 15 | Terminal tariff | "a published tariff or schedule of charges" — upload under Contracts for its rates |
 | 11 | NC Ports Marine Terminal Operator Schedule #1 | Terminal tariff | as above |
 | 12 | Port Everglades Terminal Tariff No. 001 | Terminal tariff | as above |
-| 13 | GSA Standard Form 1034, Public Voucher | Blank government voucher form | "a government voucher form (SF 1034)" — a voucher has to be completed before there is anything to audit |
+| 13 | GSA Standard Form 1034, Public Voucher | Blank government voucher form | "a blank government voucher form (SF 1034)" — the form with nothing filled in, so there is nothing to audit |
 | 14 | GSA GS30F040BA terms and conditions | Federal supply schedule price list | "a federal supply schedule price list" |
 | 15 | GSA GS07F175AA price list | Federal supply schedule price list | as above |
 | 16 | SF1034 / SF1035 payment instructions | Federal payment rules | "government instructions for completing a voucher form" — these are instructions, not a bill |
@@ -189,6 +200,10 @@ Two things this run changed in the app:
 - **The app now names the document.** The classification is shown with the
   words that decided it, so a reviewer can check the call rather than take
   it on trust.
+- **A completed SF 1034 is audited; a blank one is not.** The blank form
+  and the FAR instructions are not invoices, and both now say which one
+  they are and what to upload instead. A voucher that has been filled in
+  is a bill, and is read as one.
 
 ## Known limits, stated plainly
 

@@ -158,6 +158,16 @@ that could not help.
   read.** If the document looks like an invoice and the provider found
   none, the provider has not read it properly, and the message says that
   rather than calling it "not an invoice".
+- **A blank SF 1034 and a completed one are different documents.** The
+  form's captions are the same either way, so the reader tells them apart
+  by whether the page carries the payee's own figures — a voucher number
+  with a value, a date written next to the voucher's own date caption, or
+  an amount the payee entered. The form's printed figures (the "$1.00"
+  beside two equals signs, "Revised October 1987", the numbered notes at
+  the foot) do not count. A completed voucher is a bill — the FAR calls
+  the form the "process-form of invoice" — so it is audited like one, and
+  a failed read on it says what to check on the page instead of suggesting
+  a different file.
 
 The eleven documents in `SOURCES.md` were uploaded to the running app to
 check this. All eleven are named correctly. The classifier's tests quote
@@ -166,11 +176,12 @@ keeping five megabytes of published PDFs in the repository.
 
 ## Where the deployed app stands
 
-PRs #17 to #20 are merged; `main` is at `10b816d` and both Vercel
-projects are PROMOTED at that commit. The backend has both AI keys in its
-runtime environment. The frontend now has `BACKEND_URL`, without which its
-`/api` rewrite pointed at `127.0.0.1:8000` and the deployed app could not
-reach the backend at all.
+PRs #17 to #22 are merged; `main` is at `37def8f` and both Vercel
+projects are PROMOTED at that commit — backend `dpl_3Txhkzfdf2vbSFnDTdS3ykLCznuq`
+and frontend `dpl_E5vMBuZWcbd1VB4qxuZouYUDUuh7`. The backend has both AI
+keys in its runtime environment. The frontend has `BACKEND_URL`, without
+which its `/api` rewrite pointed at `127.0.0.1:8000` and the deployed app
+could not reach the backend at all.
 
 Two things about the deployment that are not code:
 
@@ -183,12 +194,22 @@ Two things about the deployment that are not code:
   the PDF path there reports that no provider is configured. That is the
   correct message for that deployment; it is not a missing key.
 
-The one thing that could not be checked from the sandbox: the providers
-themselves are unreachable from here (`openrouter.ai` and
-`generativelanguage.googleapis.com` both time out), and the deployments
-are behind Vercel's login, so the live PDF round trip has to be run from
-a browser signed in to Vercel. The fallback logic itself is covered by
-`tests/test_llm_providers.py`.
+Two things that could not be checked from the sandbox, and are worth
+knowing before anyone reads a green run as a working deployment:
+
+- **The providers themselves are unreachable from here**
+  (`openrouter.ai` and `generativelanguage.googleapis.com` both time
+  out), and the deployments are behind Vercel's login, so the live PDF
+  round trip has to be run from a browser signed in to Vercel. The
+  fallback logic itself is covered by `tests/test_llm_providers.py`.
+- **`vercel.app` is unreachable from here** (`curl` returns `000`), so
+  even the health endpoint cannot be checked from the sandbox. The
+  deployment state was read from the Vercel API instead.
+
+The PDF round trip *was* checked end to end against the real HTTP route
+with `TestClient`, which is the same ASGI app the deployment runs: all
+eleven published documents were uploaded through `/uploads/preview`, and
+each returned its own explanation and next action with zero rows.
 
 
 ## The published surcharge table

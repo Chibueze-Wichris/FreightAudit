@@ -300,3 +300,124 @@ def test_an_invoice_is_still_an_invoice_when_its_fields_are_far_down():
     )
 
     assert kind.kind == "invoice"
+
+
+# --------------------------------------------------------------------------
+# The voucher: blank, or filled in
+# --------------------------------------------------------------------------
+#
+# A completed SF 1034 is a bill. The FAR calls the form the "process-form
+# of invoice" (FAR 1232.905-70(a)), and a filled-in one claims money in
+# quantity x unit price = amount. A freight audit is exactly what it is
+# for. A blank one is a form with nothing on it, and there is nothing to
+# audit.
+#
+# The two carry the same captions, so the form cannot be told apart by its
+# title. What tells them apart is a figure the payee put there.
+
+VOUCHER_FIXTURES = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "fixtures", "vouchers"
+)
+
+
+def _pages(path: str) -> list[tuple[int, str]]:
+    from pypdf import PdfReader
+
+    return [
+        (index, page.extract_text() or "")
+        for index, page in enumerate(PdfReader(path).pages, start=1)
+    ]
+
+
+def test_the_blank_voucher_is_not_an_invoice():
+    """Read from the real published form, not from a transcription of it."""
+    kind = documents.classify(
+        _pages(os.path.join(VOUCHER_FIXTURES, "sf1034-blank.pdf"))
+    )
+
+    assert kind.kind == "federal_voucher_form"
+    assert not kind.is_invoice
+    assert kind.target == documents.NONE
+
+
+def test_the_form_s_own_printed_figures_do_not_count_as_a_filled_in_voucher():
+    """The blank form prints "$1.00" beside two equals signs, and its
+    revision date. Those are the form's, not the payee's."""
+    kind = documents.classify(
+        "PUBLIC VOUCHER FOR PURCHASES AND SERVICES OTHER THAN PERSONAL\n"
+        "VOUCHER NUMBER\nDATE VOUCHER PREPARED\n"
+        "PAYMENT: APPROVED FOR EXCHANGE RATE\n=$ =$1.00\n"
+        "Standard Form 1034 Revised October 1987\n"
+    )
+
+    assert kind.kind == "federal_voucher_form"
+    assert not kind.is_invoice
+
+
+def test_a_filled_in_voucher_is_an_invoice():
+    """This is the case the reader has to get right, because it is the
+    difference between auditing a bill and refusing it."""
+    kind = _classify(
+        "PUBLIC VOUCHER FOR PURCHASES AND SERVICES OTHER THAN PERSONAL\n"
+        "VOUCHER NUMBER 834-2201-004\n"
+        "DATE VOUCHER PREPARED 2026-03-11\n"
+        "DATE INVOICE RECEIVED 2026-03-12\n"
+        "ARTICLES OR SERVICES QUANTITY UNIT PRICE COST PER AMOUNT\n"
+        "Freight, LTL, Chicago IL to Denver CO 2 1,850.00 1,850.00 3,700.00\n"
+        "Fuel surcharge 8.5% 1,850.00 314.50 314.50\n"
+        "GRAND TOTAL $4,014.50\n"
+        "PAYEE'S NAME AND ADDRESS: FROST LOGISTICS LLC, Chicago IL\n"
+    )
+
+    assert kind.kind == "completed_voucher"
+    assert kind.is_invoice
+    assert kind.target == documents.INVOICE
+
+
+def test_a_filled_in_voucher_shows_the_figures_that_proved_it():
+    kind = _classify(
+        "PUBLIC VOUCHER FOR PURCHASES AND SERVICES OTHER THAN PERSONAL\n"
+        "VOUCHER NUMBER 834-2201-004\n"
+        "GRAND TOTAL $4,014.50\n"
+    )
+
+    assert kind.evidence
+    assert "4,014.50" in " ".join(kind.evidence)
+
+
+def test_a_voucher_with_only_a_date_is_still_filled_in():
+    """Some vouchers are completed by hand and the figures land elsewhere."""
+    kind = _classify(
+        "PUBLIC VOUCHER FOR PURCHASES AND SERVICES OTHER THAN PERSONAL\n"
+        "DATE VOUCHER PREPARED 03/11/2026\n"
+    )
+
+    assert kind.kind == "completed_voucher"
+
+
+def test_the_instructions_for_the_voucher_are_not_a_voucher():
+    """Read from the real published document."""
+    kind = documents.classify(
+        _pages(os.path.join(VOUCHER_FIXTURES, "sf1034-instructions.pdf"))
+    )
+
+    assert kind.kind == "federal_guidance"
+    assert not kind.is_invoice
+
+
+def test_the_blanks_advice_says_what_to_upload():
+    kind = documents.classify(
+        _pages(os.path.join(VOUCHER_FIXTURES, "sf1034-blank.pdf"))
+    )
+    hints = documents.advice(kind)
+
+    assert any("completed SF 1034" in hint for hint in hints)
+
+
+def test_the_instructions_advice_says_what_to_upload():
+    kind = documents.classify(
+        _pages(os.path.join(VOUCHER_FIXTURES, "sf1034-instructions.pdf"))
+    )
+    hints = documents.advice(kind)
+
+    assert any("completed SF 1034" in hint for hint in hints)

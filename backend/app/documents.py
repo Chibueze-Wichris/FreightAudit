@@ -125,7 +125,7 @@ _KINDS: tuple[_Kind, ...] = (
     ),
     _Kind(
         kind="federal_voucher_form",
-        label="a government voucher form (SF 1034)",
+        label="a blank government voucher form (SF 1034)",
         target=NONE,
         title_markers=(r"public voucher for purchases and services",),
         markers=(
@@ -257,6 +257,76 @@ _UNKNOWN = Classification(
     evidence=(),
 )
 
+# --------------------------------------------------------------------------
+# A blank voucher and a filled-in voucher
+# --------------------------------------------------------------------------
+#
+# A blank SF 1034 carries nothing but its captions. A completed one carries
+# the payee's own data: a voucher number, the dates, and the amounts being
+# claimed. The FAR itself calls the form the "process-form of invoice"
+# (FAR 1232.905-70(a)), and a completed one bills in quantity x unit price
+# = amount, so it is billing evidence and it must be auditable.
+#
+# What tells the two apart is a figure the payee put there. The figures
+# printed on the blank form -- the "$1.00" beside two equals signs, "Revised
+# October 1987", the numbered notes at the foot -- are the form's own, and
+# are not a sign that anyone has written on it.
+
+# Any decimal number, with or without a currency sign.
+_ANY_AMOUNT = re.compile(r"(?<![\w.])\d[\d,]*\.\d{2}(?![\d])")
+# The form's printed discount and advance fields.
+_FORM_PRINTED_AMOUNT = re.compile(r"=\s*\$?\s*1\.00")
+# A voucher number that carries a value.
+_VOUCHER_NUMBER_CAPTION = re.compile(
+    r"voucher\s+(?:number|no\.?|#)\s*[:#]?\s*([A-Z0-9][A-Z0-9\-/]{0,15})", re.I
+)
+# A date written next to one of the voucher's own date captions.
+_VOUCHER_DATED = re.compile(
+    r"(?:date\s+voucher\s+prepared|date\s+invoice\s+received|date\s+of\s+delivery)"
+    r"[^\n]{0,80}?\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b",
+    re.I,
+)
+
+
+def _voucher_number_value(text: str) -> str | None:
+    """The value written in the voucher's number box, if there is one.
+
+    On a blank form the next caption stands in that box, so the value has
+    to look like a number and not like the form's own wording.
+    """
+    match = _VOUCHER_NUMBER_CAPTION.search(text)
+    if not match:
+        return None
+    value = match.group(1)
+    if not any(character.isdigit() for character in value):
+        return None
+    return " ".join(f"voucher number {value}".split())
+
+
+def _voucher_is_filled_in(text: str) -> tuple[str, ...]:
+    """Does this voucher carry the payee's own data?
+
+    Returns the phrases that say so, so the answer can be shown rather
+    than asserted. An empty result means the form is still blank.
+    """
+    evidence: list[str] = []
+
+    # A figure the payee wrote, as opposed to the form's printed "$1.00".
+    stripped = _FORM_PRINTED_AMOUNT.sub(" ", text)
+    for match in _ANY_AMOUNT.finditer(stripped):
+        evidence.append(" ".join(match.group(0).split()))
+        break
+
+    number = _voucher_number_value(text)
+    if number:
+        evidence.append(number)
+
+    dated = _VOUCHER_DATED.search(text)
+    if dated:
+        evidence.append(" ".join(dated.group(0).split()))
+
+    return tuple(evidence[:_MAX_EVIDENCE])
+
 # How much of the document is read as its title.
 _TITLE_CHARS = 1400
 _MAX_EVIDENCE = 4
@@ -279,7 +349,7 @@ def classify(pages: list[tuple[int, str]] | str) -> Classification:
         for pattern in kind.title_markers:
             match = re.search(pattern, head, re.I)
             if match:
-                return _from(kind, match.group(0), text)
+                return _refine(_from(kind, match.group(0), text), text)
 
     best: tuple[int, _Kind, list[str]] = (0, _KINDS[-1], [])
     for kind in _KINDS:
@@ -303,11 +373,35 @@ def classify(pages: list[tuple[int, str]] | str) -> Classification:
     score, kind, evidence = best
     if score == 0:
         return _UNKNOWN
+    return _refine(
+        Classification(
+            kind=kind.kind,
+            label=kind.label,
+            target=kind.target,
+            evidence=tuple(evidence[:_MAX_EVIDENCE]),
+        ),
+        text,
+    )
+
+
+def _refine(classification: Classification, text: str) -> Classification:
+    """Separate a blank voucher form from a completed one.
+
+    The two carry the same captions, so the form cannot be told apart by
+    its title. A completed SF 1034 is a bill -- the FAR calls the form the
+    "process-form of invoice" -- and it has to be audited like one. A
+    blank one has nothing in it but its captions.
+    """
+    if classification.kind != "federal_voucher_form":
+        return classification
+    filled = _voucher_is_filled_in(text)
+    if not filled:
+        return classification
     return Classification(
-        kind=kind.kind,
-        label=kind.label,
-        target=kind.target,
-        evidence=tuple(evidence[:_MAX_EVIDENCE]),
+        kind="completed_voucher",
+        label="a completed government voucher (SF 1034)",
+        target=INVOICE,
+        evidence=filled,
     )
 
 
@@ -360,13 +454,14 @@ _ADVICE: dict[str, tuple[str, ...]] = {
         "Upload the carrier invoice or the carrier's invoice export to audit what was billed.",
     ),
     "federal_voucher_form": (
-        "A voucher form has to be completed before there is anything to audit.",
-        "If this one is filled in, check that the voucher number, the payee, and the amount are on the page.",
+        "This is a blank SF 1034: the form with nothing filled in, so there is nothing to audit.",
+        "Upload a completed SF 1034 -- a voucher with the payee, the dates and the amounts filled in -- and the freight on it will be audited.",
         "Upload the carrier invoice or the carrier's invoice export to audit what was billed.",
     ),
     "federal_guidance": (
-        "These are instructions for completing a form, not a bill.",
-        "Upload the completed invoice or voucher to audit what was billed.",
+        "These are the instructions for completing SF 1034 and SF 1035, not a bill.",
+        "Upload a completed SF 1034 -- a voucher with the payee, the dates and the amounts filled in -- and the freight on it will be audited.",
+        "Upload the carrier invoice or the carrier's invoice export to audit what was billed.",
     ),
     "bill_of_lading": (
         "A bill of lading is evidence that a shipment moved, not a bill for it.",
@@ -389,3 +484,20 @@ def advice(classification: Classification) -> list[str]:
     if classification.is_invoice:
         return []
     return list(_ADVICE.get(classification.kind, _ADVICE["unknown"]))
+
+
+# What to tell the reader when a document that *is* an invoice could not be
+# read. The generic failure advice says "try a different file", which is
+# wrong here: the file is right and the read failed. These say what to
+# check on the page instead.
+_READ_FAILURE_ADVICE: dict[str, tuple[str, ...]] = {
+    "completed_voucher": (
+        "If this is a completed SF 1034, check that the voucher number, the payee's name and the grand total could be read.",
+        "A voucher that fills in quantity x unit price = amount needs all three to be legible.",
+    ),
+}
+
+
+def read_failure_advice(classification: Classification) -> list[str]:
+    """Advice for a document that is an invoice the reader could not read."""
+    return list(_READ_FAILURE_ADVICE.get(classification.kind, ()))

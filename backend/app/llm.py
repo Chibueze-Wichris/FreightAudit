@@ -478,7 +478,7 @@ def extract_invoice_pdf(pages: list[tuple[int, str]]) -> list[dict] | None:
 Extract every freight invoice from the following PDF text. One invoice usually has one
 invoice number, one carrier, one date, and one total; do not emit one row per charge line.
 Return a JSON array of objects, each with:
-- "reference": string (invoice number / PRO / BOL)
+- "reference": string (invoice number / voucher number / PRO / BOL)
 - "carrier": string (carrier or vendor name)
 - "invoice_date": string (YYYY-MM-DD format)
 - "billed_total": number (total amount billed)
@@ -488,6 +488,10 @@ Return a JSON array of objects, each with:
 - "fuel_stated": boolean (true only if the document prints a fuel surcharge figure, even $0.00; false if the document does not mention fuel)
 - "lane": string (origin-destination, or "")
 - "source_page": integer (1-based page number)
+
+On an SF 1034 government voucher the total is the GRAND TOTAL, the reference is the
+voucher number, the carrier is the payee's name, and the charge lines are
+quantity x unit price = amount.
 
 Copy figures exactly as printed. Do not add charges that are not in the text.
 A fuel surcharge the document does not print is null, not 0: a 0 would claim

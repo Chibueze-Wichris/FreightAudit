@@ -13,8 +13,8 @@ the audit logic. Two things follow from that:
 
 Known extraction failure modes this adapter is written around:
 
-* OpenRouter `:free` models frequently ignore `response_format: json_object`
-  and answer in prose or fenced code blocks. Extraction is therefore tolerant.
+* OpenRouter `:free` models answer in prose or fenced code blocks rather than
+  raw JSON, so extraction is tolerant of whatever shape the reply takes.
 * Free models are rate limited (HTTP 429) and the free model list churns, so
   model discovery is cached and failures move on to the next candidate.
 * **Every configured provider is tried.** A deployment with both an
@@ -42,6 +42,9 @@ _TIMEOUT = float(os.getenv("AI_TIMEOUT_SECONDS", "20"))
 # one short pause is taken before moving on. Kept short: this runs inside a
 # request the reviewer is waiting on.
 _RATE_LIMIT_PAUSE = float(os.getenv("AI_RATE_LIMIT_PAUSE_SECONDS", "2"))
+# The provider that answered last time. Tried first next time, so a reader
+# does not wait through a rate-limited provider's failures on every upload.
+_LAST_GOOD_PROVIDER: str | None = None
 
 INVOICE_FIELDS = (
     "reference",
@@ -75,15 +78,20 @@ def ai_extractors() -> list:
         return []
     backends = []
     if os.getenv("OPENROUTER_API_KEY"):
-        backends.append(_openrouter)
+        backends.append(("openrouter", _openrouter))
     if os.getenv("GEMINI_API_KEY"):
-        backends.append(_gemini)
+        backends.append(("gemini", _gemini))
     if not backends:
         LAST_ERROR = (
             "No AI provider configured (OPENROUTER_API_KEY / GEMINI_API_KEY unset); "
             "deterministic parsing only."
         )
-    return backends
+        return []
+    # The provider that answered last time goes first. Order only changes how
+    # long a failure takes to notice, never whether a provider is tried.
+    if _LAST_GOOD_PROVIDER:
+        backends.sort(key=lambda pair: pair[0] != _LAST_GOOD_PROVIDER)
+    return [backend for _, backend in backends]
 
 
 def ai_extractor():
@@ -208,7 +216,7 @@ def _openrouter_models() -> list[str]:
 
 
 def _openrouter(prompt: str) -> dict | list | None:
-    global LAST_ERROR, LAST_PROVIDER
+    global LAST_ERROR, LAST_PROVIDER, _LAST_GOOD_PROVIDER
     api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
         return None
@@ -242,6 +250,7 @@ def _openrouter(prompt: str) -> dict | list | None:
             parsed = parse_json_payload(text)
             if parsed is not None:
                 LAST_PROVIDER = f"openrouter:{model}"
+                _LAST_GOOD_PROVIDER = "openrouter"
                 return parsed
             LAST_ERROR = f"OpenRouter ({model}) returned non-JSON output"
         except urllib.error.HTTPError as e:
@@ -276,7 +285,7 @@ DEFAULT_GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash")
 
 
 def _gemini(prompt: str) -> dict | list | None:
-    global LAST_ERROR, LAST_PROVIDER
+    global LAST_ERROR, LAST_PROVIDER, _LAST_GOOD_PROVIDER
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         return None
@@ -306,6 +315,7 @@ def _gemini(prompt: str) -> dict | list | None:
                 parsed = parse_json_payload(text)
                 if parsed is not None:
                     LAST_PROVIDER = f"gemini:{model}"
+                    _LAST_GOOD_PROVIDER = "gemini"
                     return parsed
                 LAST_ERROR = f"Gemini ({model}) returned non-JSON output"
                 break

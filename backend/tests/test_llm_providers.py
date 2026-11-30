@@ -31,6 +31,7 @@ def clean_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(llm, "LAST_ERROR", None)
     monkeypatch.setattr(llm, "LAST_PROVIDER", None)
+    monkeypatch.setattr(llm, "_LAST_GOOD_PROVIDER", None)
 
 
 def _http_error(code: int, body: str = "{}") -> urllib.error.HTTPError:
@@ -165,6 +166,15 @@ def test_a_stale_provider_name_is_not_reported_for_the_next_call(monkeypatch):
     llm.ai_extractors()
 
     assert llm.LAST_PROVIDER is None
+
+
+def test_the_provider_that_answered_last_time_is_tried_first(monkeypatch):
+    """A reader should not wait through a rate-limited provider every time."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    monkeypatch.setattr(llm, "_LAST_GOOD_PROVIDER", "gemini")
+
+    assert llm.ai_extractors() == [llm._gemini, llm._openrouter]
 
 
 def test_the_result_names_the_provider_that_answered(monkeypatch):

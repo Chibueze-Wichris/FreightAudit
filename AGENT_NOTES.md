@@ -222,4 +222,8 @@ a message that blamed the model — while a working Gemini key sat unused.
   one model is not held hostage by another that does not.
 - **Which provider answered is worth saying out loud.** The result names
   it, so "the fallback worked" is visible rather than inferred.
+- **Try the provider that worked last time first.** The order is a latency
+  decision, not a correctness one: every provider is still tried. But a
+  reader should not wait through one provider's rate-limit failures on
+  every upload once another provider has proved it can answer.
 

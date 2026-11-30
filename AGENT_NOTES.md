@@ -35,6 +35,32 @@ scratchpad that keeps the reasoning honest across a long session.
    *did* state the basis would be better; that is a parser gap, not a
    bridge gap.
 
+4. **The corpus PDFs are not in git.** `examples/user-uploads/` holds the
+   eleven published documents the reader was tested against, and it is
+   gitignored: they are large, and `SOURCES.md` already carries their
+   links. Two of them *are* committed, because the tests depend on their
+   exact printed figures — the blank SF 1034 and the FAR instructions,
+   under `backend/tests/fixtures/vouchers/`. If the corpus is ever
+   refreshed from the source links, the fixtures have to be refreshed with
+   it, or the voucher tests stop testing the real form.
+
+5. **A completed SF 1034 with charges but no GRAND TOTAL is not
+   repaired.** The form bills in quantity × unit price = amount, so a
+   total *could* be worked out from a line's quantity and price. I did not
+   do it: a line's product is not an invoice total on a multi-row invoice,
+   and a miscalculated billed total is worse than a missing one. Such a
+   voucher gets the honest "Row has no billed total". If this is ever
+   wanted, it needs to be done in the voucher path only, and labelled the
+   way `linehaul_derived` labels a derived linehaul.
+
+6. **The live PDF round trip has still never been run from a browser.**
+   The AI providers and `vercel.app` are both unreachable from the sandbox,
+   and the deployments sit behind Vercel's login. Everything in rounds 8
+   and 9 was verified against the same ASGI app the deployment runs, with
+   the provider's answer substituted. The provider's own behaviour is
+   covered by `tests/test_llm_providers.py`, but the substitution is a
+   substitution.
+
 ## Judgement calls I made
 
 - **Render cells through their number format** rather than "read the raw
@@ -86,6 +112,32 @@ scratchpad that keeps the reasoning honest across a long session.
   for `null` and states the figure's absence separately from its value
   (`fuel_stated`).
 
+- **The title region settles a document's kind; the rest only scores.** A
+  rules tariff has a section on bills of lading, and the FAR instructions
+  repeat the voucher's own captions. Those are evidence of what a document
+  *talks about*, not of what it *is*. The first version of the classifier
+  had the bill of lading outrank the tariff, and a test caught it.
+- **A classification never extracts anything.** It only explains a result,
+  so a wrong call produces a slightly wrong sentence rather than a wrong
+  invoice. That is the whole reason a phrase matcher is safe to point at
+  somebody's upload. It is the property I would give up last.
+- **Every classification shows the phrases that decided it.** A call a
+  reviewer cannot check is a call they cannot correct, and "the AI says it
+  is a tariff" is not good enough for a document that decides whether an
+  upload gets audited.
+- **A document that was read and holds no invoice is not a failure.** The
+  provider answering "there is no invoice here" is the correct answer, not
+  an error, and it must not be dressed up as one. Conversely, a document
+  that *looks* like an invoice and yielded none is a failed read — the
+  provider has not read it properly.
+- **A blank SF 1034 and a completed one are different documents.** The
+  form's captions are the same either way, so the reader tells them apart
+  by whether the page carries the payee's own figures — a voucher number
+  with a value, a date next to the voucher's own date caption, or an
+  amount the payee entered. The form's printed figures (the "$1.00" beside
+  two equals signs, "Revised October 1987", the numbered notes at the
+  foot) do not count. FAR calls the form the "process-form of invoice", so
+  a completed one is a bill and is audited like one.
 ## Things I checked and ruled out
 
 - `openpyxl(data_only=True)` returns `None` for formula cells with no cached
@@ -110,6 +162,28 @@ scratchpad that keeps the reasoning honest across a long session.
   bridge derives the discount amount from the stated rate; the assertion
   that `$101.25` appears in the rendered cells was wrong, and the test now
   checks what the document actually shows.
+- **The PDF failure was never a provider outage.** The provider had read
+  every document perfectly; it had answered "there is no invoice here",
+  which is correct. `unwrap_rows` collapsed that empty list into `None`,
+  so a correct answer and a failure became one event. Worth checking the
+  shape of the model's reply before blaming the provider.
+- **The blank SF 1034's title does not match as a literal string.** Its
+  extracted text splits it across a newline ("PUBLIC VOUCHER FOR PURCHASES
+  AND \nSERVICES OTHER THAN PERSONAL"), so a title marker for the form's
+  name never fires on it and it is classified by score instead. It works,
+  but it is one re-save away from not working.
+- **"VOUCHER NUMBER" followed by "DATE VOUCHER PREPARED" is not a voucher
+  number.** The first check for a filled-in voucher read the *next caption*
+  as the value and reported the blank form as completed. The value now has
+  to contain a digit. A test caught this; the code did not.
+- **A bill of lading and an ocean rate sheet carry the same table.** Both
+  name ports and container sizes. The one that says it is a bill of lading
+  is the one that is — so the bill of lading is checked last, and a test
+  pins that an invoice quoting a lane stays an invoice.
+- **Deriving a voucher's total from quantity × unit price was left alone
+  on purpose.** The shape is real, but a line's product is not an invoice
+  total on a multi-row invoice, and a wrong billed total is worse than a
+  missing one.
 
 ## Next
 
@@ -118,11 +192,16 @@ scratchpad that keeps the reasoning honest across a long session.
   inferring it from which basis reconciles.
 - Extend the bridge to invoices with accessorial charges the document does
   itemise, so "Other charges (not itemised)" can become itemised lines.
-- Merge PR #17 when it is reviewed. Both Vercel projects (frontend and
-  backend) build the branch: preview deployments for commit `03adfe5` are
-  READY and all three GitHub checks pass. The *production* deployment
-  still runs `6db8741` (the previous merge) until this lands on `main`.
-- Then: backend suite, TypeScript, build, commit, push.
+- Run the live PDF round trip from a browser signed in to Vercel. It is the
+  one check rounds 7 to 9 could not make here, and it is the one that
+  would confirm a real provider reads a completed SF 1034 the way the
+  prompt asks it to.
+- Decide whether the classifier should ever name a document it is not sure
+  about. It reports "unknown" today rather than guessing, and a guess is
+  the thing that would be hardest to catch later.
+- If the corpus is refreshed from the source links in `SOURCES.md`, refresh
+  `backend/tests/fixtures/vouchers/` with it, or the voucher tests stop
+  testing the real form.
 
 ## The documents that are not invoices
 
@@ -176,12 +255,12 @@ keeping five megabytes of published PDFs in the repository.
 
 ## Where the deployed app stands
 
-PRs #17 to #23 are merged; `main` is at `4f6f188`. The backend is PROMOTED
-at that commit — `dpl_H3m6joffs533opTSKHojaTM6GyVP` — and the frontend is
-PROMOTED at `dpl_E5vMBuZWcbd1VB4qxuZouYUDUuh7`, which is `37def8f`: PR #23
-changed no frontend file, and Vercel only rebuilds the projects a change
-touches (`enableAffectedProjectsDeployments`), so the frontend was left
-alone and is already current.
+PRs #17 to #24 are merged; `main` is at `d184984`. The backend is PROMOTED
+at that commit — `dpl_77XBVQE9YryGzik91yhyxTUQRs2T` — and the frontend is
+PROMOTED at `dpl_E5vMBuZWcbd1VB4qxuZouYUDUuh7`, which is `37def8f`: PRs #23
+and #24 changed no frontend file, and Vercel only rebuilds the projects a
+change touches (`enableAffectedProjectsDeployments`), so the frontend was
+left alone and is already current.
 
 The backend has both AI keys in its runtime environment. The frontend has
 `BACKEND_URL`, without which its `/api` rewrite pointed at

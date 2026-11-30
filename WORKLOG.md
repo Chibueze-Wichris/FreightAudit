@@ -131,3 +131,171 @@ total-only invoice stores the unverifiable-fuel note and shows "Not fully
 checked" rather than a clean result. The CSV and the XLSX produce the same
 bridge, differing only in the sheet name of the cell references
 (`CSV!H18:H22` against `Invoice!H18:H22`).
+
+---
+
+## Round 6 — 2026-11-29 — the published corpus: what each US document tests
+
+**Problem.** The reader had been tested against files this project had made
+up. Before it could be trusted with a customer's tariff, it needed to meet
+the documents carriers and agencies actually publish.
+
+**Change.** `SOURCES.md` (new) lists the US freight documents worth testing
+against, each with its source link and *what it tests* — not a list of
+downloads, but a list of claims to check. Three areas were read and
+recorded:
+
+- **The fuel surcharge table carriers actually publish.** Most US LTL
+  carriers publish no percentage. They publish a *table*: a price index,
+  and for each band of that index, the surcharge. The record notes that a
+  rate expressed as a fraction of a cent — the Cargill storage rate is
+  one-seventh of a cent per bushel per day — is not a percentage, a
+  per-mile rate, or a flat fee, and the reader has to say so rather than
+  invent one.
+- **The invoice shape LTL carriers actually bill.** Published base rate →
+  negotiated discount → minimum charge floor → fuel charged on the raised
+  base. The floor is its own line, and fuel on the raised base is where the
+  over-billing hides.
+- **The document corpus.** Marine terminal tariffs, a federal supply
+  schedule price list, a blank government voucher, the FAR instructions for
+  completing it, a warehouse schedule of charges, a state tariff, an ocean
+  rate sheet, a fuel surcharge programme.
+
+**Files.** `SOURCES.md` (new, and the corpus PDFs downloaded under
+`examples/user-uploads/`, which is gitignored — they are large, and the
+list already carries their links).
+
+**Verification.** Every document was opened and read with `pypdf`; the
+first page of each was extracted and its type identified from its own text
+rather than its file name.
+
+---
+
+## Round 7 — 2026-11-30 — the AI provider: try every configured one (PRs #17–#21)
+
+**Problem.** The PDF path depended on a single provider and a single model
+name. When that model was retired, the path failed with a generic "AI
+extraction failed" and no way to tell that the provider was fine and the
+*model id* was not.
+
+**Change.**
+
+- `backend/app/llm.py` — try **every** configured provider, not just the
+  first; try the one that worked last time first; try OpenRouter's free
+  router before the named free models; continue past a model-level 403 to
+  the next model; carry the name of the provider that actually answered;
+  give provider-specific hints when they all fail.
+- `backend/app/ingest.py` — reports which provider read the PDF, and
+  distinguishes a provider failure from a document that holds no invoice.
+- `backend/tests/test_llm_providers.py` (new) — the fallback order, the
+  per-model continuation, and the provenance.
+- `.env.example`, `AGENT_NOTES.md`.
+
+Google's own deprecation and model pages were checked before the model ids
+were changed: `gemini-2.0-flash` was shut down on 2026-06-01, and
+`gemini-2.5-flash` is deprecated and routes to `gemini-3.5-flash-lite` on
+2026-12-01.
+
+**Verification.** Backend **180 passed**, 1 deprecation warning. Pyflakes
+clean, frontend TypeScript clean. PRs #17–#20 merged to `main` as
+`d82457d`, `dbcf0a4`, `4b53a71`, `10b816d`; PR #21 (documentation) as
+`d5142d7`. Both Vercel projects promoted with both AI keys present in the
+production environment.
+
+---
+
+## Round 8 — 2026-11-30 — naming a document that holds no invoice (PR #22)
+
+**Problem.** Every non-invoice got the same answer:
+
+> PDF text was readable but no invoice fields could be extracted.
+> The AI provider could not read this document. Try a text-based PDF.
+
+Both halves were wrong. The provider had read the file perfectly — it had
+answered *"there is no invoice here"*, which is the correct answer — and the
+text *was* text-based, so suggesting a different PDF was advice that could
+not help. The reader could not tell "this document has no invoice" from
+"the AI could not read an invoice".
+
+**Change.**
+
+- `backend/app/documents.py` (new) — classifies a document from its own
+  text: a published tariff or schedule of charges, an ocean carrier rate
+  sheet, a fuel surcharge tariff, a federal supply schedule price list, a
+  blank government voucher form, government instructions for completing
+  one, a bill of lading, or an invoice. It never extracts anything; it only
+  explains a result, and it shows the phrases that decided it so the call
+  can be checked and corrected.
+- `backend/app/llm.py` — `unwrap_rows` now distinguishes `None` (the read
+  failed) from `[]` (a well-formed answer holding no invoices).
+- `backend/app/ingest.py` — the two are different issues now:
+  `not_an_invoice` and `pdf_not_extracted`. A document that looks like an
+  invoice and yielded none is still reported as a failed read.
+- `backend/app/contracts.py` — an empty terms proposal names the kind of
+  document it was reading.
+- `backend/tests/test_documents.py`, `backend/tests/test_not_an_invoice.py`
+  (new).
+- `frontend/app/preview.tsx` — the upload panel's problem block moved here
+  and got its own heading: *"This file holds no invoice to audit"* rather
+  than *"1 problem reading this file"*, which blamed the file for
+  something the reader did not do.
+- `frontend/scripts/render-issues.mjs` (new) — renders that block without a
+  browser.
+
+**Verification.** Backend **214 passed**, 1 warning. Pyflakes clean;
+frontend `tsc --noEmit` and `next build` clean. All eleven corpus
+documents were uploaded through the real `/uploads/preview` route: each
+returned its own explanation and next action, with zero rows. PR #22 merged
+as `37def8f`; both Vercel projects promoted.
+
+---
+
+## Round 9 — 2026-11-30 — auditing a completed SF 1034 instead of refusing it (PR #23)
+
+**Problem.** Found while checking round 8's output. The reader could tell
+a *blank* SF 1034 from the FAR instructions for completing one. It could
+not tell a **filled-in** voucher from a blank one — they carry identical
+captions. So it told the reviewer:
+
+> A voucher form has to be completed before there is anything to audit.
+
+...about a voucher that was already completed, with a voucher number, a
+payee and a grand total on it. The FAR calls SF 1034 the *"process-form of
+invoice"* (FAR 1232.905-70(a)) and it bills in quantity × unit price =
+amount, so a filled-in one is billing evidence — refusing it refuses the
+very document this app exists to audit.
+
+**Change.**
+
+- `backend/app/documents.py` — a completed voucher is now classified as an
+  invoice. The two are told apart by whether the page carries the payee's
+  own figures: a voucher number with a value, a date written next to the
+  voucher's own date caption, or an amount the payee entered. The form's
+  *printed* figures are the form's and do not count — the `$1.00` beside
+  two equals signs, "Revised October 1987", the numbered notes at the foot.
+  A failed read on a voucher now says what to check on the page (voucher
+  number, payee's name, grand total) instead of suggesting a different
+  file.
+- `backend/app/llm.py` — the extraction prompt now says what the voucher's
+  fields mean, so the model reads the GRAND TOTAL as the total, the
+  voucher number as the reference and the payee as the carrier.
+- `backend/tests/fixtures/vouchers/` — the blank form and the FAR
+  instructions, kept as files rather than transcriptions, because the
+  filled-in test depends on the form's own printed figures.
+- `backend/tests/test_documents.py`, `backend/tests/test_not_an_invoice.py`.
+
+**Verification.** Backend **226 passed**, 1 warning. Pyflakes clean;
+frontend unchanged and clean. End to end through the HTTP route: a
+completed voucher returns `HTTP 200` with one row
+(`ref=834-2201-004 carrier=FROST LOGISTICS total=4014.5 linehaul=3700.0
+fuel=314.5 fuel%=8.5`); the blank form and the FAR instructions still say
+they hold no invoice, and now name what to upload instead. PR #23 merged as
+`4f6f188`, PR #24 (documentation) as `d184984`; backend production promoted
+as `dpl_77XBVQE9YryGzik91yhyxTUQRs2T`.
+
+**One thing deliberately not done.** The SF 1034 bills in quantity × unit
+price = amount, and it is tempting to derive a missing total from a line's
+quantity and price. A line's product is *not* an invoice total on a
+multi-row invoice, so it was left alone: a voucher whose charges arrive
+without a GRAND TOTAL gets the honest "Row has no billed total", not a
+miscalculated one.

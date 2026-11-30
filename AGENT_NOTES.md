@@ -226,4 +226,16 @@ a message that blamed the model — while a working Gemini key sat unused.
   decision, not a correctness one: every provider is still tried. But a
   reader should not wait through one provider's rate-limit failures on
   every upload once another provider has proved it can answer.
+- **A shut-down model is not a slow model.** Google takes a model off
+  completely when it is retired: `gemini-2.0-flash` has been shut down since
+  June 2026, and `gemini-2.5-flash` is deprecated and callable only by
+  projects that used it before. A fallback that names a dead model is a
+  fallback that fails, so the default list names models with no announced
+  shutdown date, and the list is configuration so it can be corrected
+  without a code change.
+- **A 403 is often about the model, not the key.** Gemini answers 403 both
+  for a key the project may not use and for a model the project has never
+  called. Giving up on the whole provider for one model would throw away
+  the models after it, so the error body decides: only a complaint about
+  the key itself ends the provider.
 

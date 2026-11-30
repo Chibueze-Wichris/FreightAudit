@@ -264,8 +264,12 @@ def _openrouter(prompt: str) -> dict | list | None:
                     time.sleep(_RATE_LIMIT_PAUSE)
                 continue
             LAST_ERROR = f"OpenRouter ({model}) HTTP {e.code}: {body}"
-            if e.code in (401, 402, 403):
-                break  # credential/quota problem: no other model will help
+            if e.code in (401, 402):
+                break  # credential or credit problem: no other model will help
+            if e.code == 403:
+                # 403 is usually about this model (not available on the
+                # account) rather than the key, so the next one is tried.
+                continue
         except Exception as e:
             LAST_ERROR = f"OpenRouter ({model}) error: {e}"
     if rate_limited and rate_limited == len(models):
@@ -281,7 +285,18 @@ def _openrouter(prompt: str) -> dict | list | None:
 # Gemini
 # --------------------------------------------------------------------------
 
-DEFAULT_GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash")
+DEFAULT_GEMINI_MODELS = (
+    # Google shuts models down rather than leaving them to fail: a model
+    # that is gone answers 404 and takes the endpoint with it. These are the
+    # models with no announced shutdown date, most current first.
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    # 2.5-flash-lite is not deprecated. 2.5-flash is, and only projects that
+    # used it before may still call it, so it is a last resort.
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+)
 
 
 def _gemini(prompt: str) -> dict | list | None:
@@ -302,8 +317,12 @@ def _gemini(prompt: str) -> dict | list | None:
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0},
     }
     data_bytes = json.dumps(body).encode("utf-8")
+    version = os.getenv("GEMINI_API_VERSION", "v1beta").strip() or "v1beta"
     for model in models:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        url = (
+            f"https://generativelanguage.googleapis.com/{version}"
+            f"/models/{model}:generateContent?key={api_key}"
+        )
         for attempt in range(2):
             req = urllib.request.Request(
                 url, data=data_bytes, headers={"Content-Type": "application/json"}, method="POST"
@@ -320,15 +339,20 @@ def _gemini(prompt: str) -> dict | list | None:
                 LAST_ERROR = f"Gemini ({model}) returned non-JSON output"
                 break
             except urllib.error.HTTPError as e:
+                body = _read_body(e)
                 if e.code == 429:
                     LAST_ERROR = f"Gemini ({model}) HTTP 429: rate limited"
                 else:
-                    LAST_ERROR = f"Gemini ({model}) HTTP {e.code}: {_read_body(e)}"
+                    LAST_ERROR = f"Gemini ({model}) HTTP {e.code}: {body}"
                 if e.code in (429, 503) and attempt == 0:
                     time.sleep(_RATE_LIMIT_PAUSE)
                     continue
-                if e.code in (400, 401, 403):
-                    return None  # bad key or bad request: no fallback helps
+                if e.code in (400, 401, 403) and _is_key_problem(body):
+                    # The key itself was refused. Another model will not help.
+                    return None
+                # Otherwise it is this model: a shut-down model answers 404,
+                # and a model the project has not used answers 403. Both are
+                # worth trying the next model for.
                 break
             except Exception as e:
                 LAST_ERROR = f"Gemini ({model}) error: {e}"
@@ -341,6 +365,17 @@ def _read_body(error: urllib.error.HTTPError) -> str:
         return error.read().decode("utf-8", errors="replace")[:300]
     except Exception:
         return "<no body>"
+
+
+def _is_key_problem(body: str) -> bool:
+    """Does this error say the credential was refused, rather than the model?
+
+    Gemini answers 403 both for a key the project may not use and for a model
+    the project has never called. Only the first is worth giving up on; the
+    second is worth trying the next model for.
+    """
+    lowered = (body or "").lower()
+    return "api key" in lowered or "api_key" in lowered
 
 
 def failure_hints(error: str | None = None) -> list[str]:

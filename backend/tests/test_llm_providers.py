@@ -8,6 +8,7 @@ blamed the model rather than the fallback that never ran.
 These tests pin the behaviour that was missing: every configured provider is
 tried, and the advice given to the reader matches the failure.
 """
+import io
 import json
 import urllib.error
 import urllib.request
@@ -175,6 +176,73 @@ def test_the_provider_that_answered_last_time_is_tried_first(monkeypatch):
     monkeypatch.setattr(llm, "_LAST_GOOD_PROVIDER", "gemini")
 
     assert llm.ai_extractors() == [llm._gemini, llm._openrouter]
+
+
+def test_the_default_gemini_models_are_ones_that_still_answer():
+    """A shut-down model answers 404, which would sink the whole fallback.
+
+    Google shuts models down rather than leaving them to fail, so the list
+    has to name models with no announced shutdown date.
+    """
+    shut_down = {"gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-1.0-flash"}
+
+    assert not shut_down & set(llm.DEFAULT_GEMINI_MODELS)
+    assert llm.DEFAULT_GEMINI_MODELS[0] == "gemini-3.8-flash"
+
+
+def test_a_model_the_project_cannot_use_does_not_end_the_provider(monkeypatch):
+    """A 403 about one model must not abandon the models after it."""
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    monkeypatch.setattr(llm, "_TIMEOUT", 5)
+
+    tried = []
+
+    def fake_urlopen(req, timeout=None):
+        model = req.full_url.split("/models/")[1].split(":")[0]
+        tried.append(model)
+        if len(tried) == 1:
+            raise urllib.error.HTTPError(
+                req.full_url,
+                403,
+                "forbidden",
+                {},
+                io.BytesIO(
+                    b'{"error":{"code":403,"message":"Permission denied for models/'
+                    b'gemini-3.8-flash"}}'
+                ),
+            )
+        return io.BytesIO(
+            b'{"candidates":[{"content":{"parts":[{"text":"[{\\"reference\\":\\"A-1\\"}]"}]}}]}'
+        )
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
+
+    payload = llm._gemini("prompt")
+
+    assert payload == [{"reference": "A-1"}]
+    assert len(tried) == 2
+
+
+def test_a_rejected_key_does_end_the_provider(monkeypatch):
+    """A key the API refuses will be refused for every model."""
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append(req.full_url)
+        raise urllib.error.HTTPError(
+            req.full_url,
+            401,
+            "unauthorized",
+            {},
+            io.BytesIO(b'{"error":{"code":401,"message":"API key not valid."}}'),
+        )
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
+
+    assert llm._gemini("prompt") is None
+    assert len(calls) == 1
 
 
 def test_the_result_names_the_provider_that_answered(monkeypatch):

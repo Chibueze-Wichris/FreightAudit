@@ -129,14 +129,18 @@ def test_a_list_of_models_is_honoured(monkeypatch):
 
 
 def test_the_free_model_list_puts_the_router_first(monkeypatch):
-    """`openrouter/free` routes to whichever free model has capacity."""
+    """`openrouter/free` routes to whichever free model has capacity.
+
+    The named free models are exactly the ones that are busy, so the router
+    is tried before them.
+    """
     monkeypatch.setattr(
         llm,
         "_get_free_openrouter_models",
-        lambda: ["qwen/qwen3:free", "openrouter/free", "other/model:free"],
+        lambda: ["openrouter/free", "qwen/qwen3:free", "other/model:free"],
     )
 
-    assert llm._openrouter_models()[0] == "qwen/qwen3:free"
+    assert llm._openrouter_models()[0] == "openrouter/free"
     assert "openrouter/free" in llm._openrouter_models()
 
 

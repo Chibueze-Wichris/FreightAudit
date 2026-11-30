@@ -182,9 +182,10 @@ def _get_free_openrouter_models() -> list[str]:
     """The free models to try, best first.
 
     Free models are rate limited individually and the list churns, so several
-    candidates are tried in turn. `openrouter/free` is the router that picks
-    whichever free model has capacity, which is the most likely to answer
-    when the named free models are all busy.
+    candidates are tried in turn. `openrouter/free` goes first: it is the
+    router that picks whichever free model has capacity, and the named free
+    models are exactly the ones that are busy. The named models are still
+    tried after it, because the router can be busy too.
     """
     global _FREE_MODELS_CACHE
     now = time.time()
@@ -197,7 +198,7 @@ def _get_free_openrouter_models() -> list[str]:
         free_ids = [m["id"] for m in data.get("data", []) if str(m.get("id", "")).endswith(":free")]
         preferred = [m for m in free_ids if "qwen" in m.lower() or "llama" in m.lower()]
         others = [m for m in free_ids if m not in preferred]
-        models = preferred[:4] + ["openrouter/free"] + others[:4]
+        models = ["openrouter/free"] + preferred[:4] + others[:4]
         _FREE_MODELS_CACHE = (now, models)
         return models
     except Exception:

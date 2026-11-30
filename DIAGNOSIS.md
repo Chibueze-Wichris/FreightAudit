@@ -12,7 +12,7 @@ after the one before it was fixed.
 
 ---
 
-# Part 1 — Round 3 (current): the real samples
+# Part 1 — Round 3: the real samples
 
 **Symptom** — given the actual files, the invoice export was read and read wrong:
 
@@ -531,7 +531,7 @@ Reproduced end to end against running servers, with `DISABLE_AI=1` (no provider 
 
 ---
 
-# Part 2 — Round 4–5: the right total, and the arithmetic nobody could see
+# Part 4 — Round 4–5: the right total, and the arithmetic nobody could see
 
 Round 3 read the invoice's *fields* correctly. It still gave the reviewer two things they
 could not check: a total that was a cent off the workbook's own, and a total with no visible
@@ -638,3 +638,166 @@ stored    the same bridge, and the unverifiable-fuel note
 * The tax *basis* is inferred from which basis reconciles, because the document states the
   rate but not what it applies to. The bridge names the basis it used rather than implying
   the invoice stated it.
+
+---
+
+# Part 5 — Round 8–9: the PDF that held no invoice, and the one that did
+
+Two rounds, one document family. The second was only visible after the first was fixed.
+
+* **Round 8** — every PDF that was not an invoice came back with the same sentence, and it said the provider had failed.
+* **Round 9** — the same reader was refusing a *filled-in* SF 1034, which is a bill.
+
+## 20. What was actually wrong
+
+The reported error was:
+
+```
+PDF text was readable but no invoice fields could be extracted.
+The AI provider could not read this document. Try a text-based PDF.
+```
+
+Read literally, it claims two things, and **both were false**.
+
+The provider *had* read the document. It had answered *"there is no invoice
+here"*, which is the correct answer for a document with no invoice — and
+`unwrap_rows` collapsed that empty list into `None`, so *"this document
+holds no invoice"* and *"the provider failed"* arrived at the reviewer as
+one event.
+
+The text *was* text-based, so the second hint — try a text-based PDF —
+was advice that could not help. It was the advice for a scanned image,
+given to a document whose text had already been read successfully.
+
+Underneath was the real gap: the reader had no way to say *what* a
+document was. It knew a tariff, a rate sheet, a federal price list, a
+blank government voucher and the FAR instructions for completing one were
+all "not invoices", and gave them all the same answer.
+
+## 21. The fix
+
+**`unwrap_rows` now tells the two apart.** `None` means the payload had no
+recognisable shape — the read failed. `[]` means a well-formed answer that
+holds no invoices. They are different issues in the response:
+`pdf_not_extracted` and `not_an_invoice`.
+
+**`backend/app/documents.py` (new) names the document**, from its own text:
+a published tariff or schedule of charges, an ocean carrier rate sheet, a
+fuel surcharge tariff, a federal supply schedule price list, a blank
+government voucher form, government instructions for completing one, a bill
+of lading, or an invoice.
+
+Two decisions inside it are worth stating, because they are what make a
+phrase-based judgement acceptable at all:
+
+- **The title region settles the question; the rest of the document only
+  scores.** A rules tariff has a section on bills of lading, and the FAR
+  instructions repeat the voucher's own captions. Those are evidence of
+  what a document *talks about*, not of what it *is*. So a tariff's
+  "Bills of Lading" heading cannot outrank the tariff's own title.
+- **A classification never extracts anything.** It only ever explains a
+  result. A wrong call produces a slightly wrong sentence, never a wrong
+  invoice — which is the only reason a phrase matcher is safe to point at
+  the reader's upload at all.
+
+Every answer carries the phrases it matched, so a reviewer can check the
+call and correct it rather than take it on trust.
+
+## 22. Verification
+
+All eleven corpus documents were uploaded through the real
+`/uploads/preview` route. Every one returned its own explanation and next
+action, with **zero rows** — nothing was invented, and no accepted invoice
+data was touched:
+
+| Document | What the app said |
+|---|---|
+| Port Houston Tariff No. 15 | a published tariff or schedule of charges |
+| NC Ports Marine Terminal Operator Schedule #1 | as above |
+| Port Everglades Terminal Tariff No. 001 | as above |
+| Cargill Terre Haute Schedule of Charges | as above |
+| Washington UTC Tariff No. 15-C | as above |
+| Evergreen rate sheet | a published tariff or schedule of charges |
+| HLS rate sheet | an ocean carrier rate sheet |
+| GSA GS30F040BA terms | a federal supply schedule price list |
+| GSA GS07F175AA price list | as above |
+| GSA Standard Form 1034 (blank) | a blank government voucher form (SF 1034) |
+| FAR SF1034/SF1035 instructions | government instructions for completing a voucher form |
+| Canadian fuel programme 93000 | a fuel surcharge tariff |
+
+Backend 214 tests pass; pyflakes, TypeScript and `next build` are clean.
+The browser heading changed with it: *"This file holds no invoice to
+audit"* rather than *"1 problem reading this file"*, which blamed the file
+for something the reader did not do.
+
+## 23. Round 9: the voucher that *was* an invoice
+
+Checking the above turned up a defect of my own making.
+
+The reader could tell a **blank** SF 1034 from the **FAR instructions**. It
+could not tell a **filled-in** voucher from a blank one — they carry
+identical captions. So it classified a completed voucher as a form with
+nothing on it and told the reviewer:
+
+> A voucher form has to be completed before there is anything to audit.
+
+...about a voucher that was already completed, with a voucher number, a
+payee and a grand total on it.
+
+This is not a matter of taste. FAR 1232.905-70(a) calls SF 1034 the
+*"process-form of invoice"*, and a filled-in one bills in quantity × unit
+price = amount. It is billing evidence, and refusing it refuses the very
+document this app exists to audit.
+
+The two are now told apart by whether the page carries **the payee's own
+figures**:
+
+* a voucher number with a value,
+* a date written next to the voucher's own date caption, or
+* an amount the payee entered.
+
+The form's *printed* figures are the form's and do not count — the `$1.00`
+beside two equals signs, "Revised October 1987", the numbered notes at the
+foot. The blank form and the FAR instructions are kept as **fixtures**,
+because this test depends on the form's own printed figures and a
+transcription of them would not prove it.
+
+One of the new tests earned its keep: the first version of the
+voucher-number check read the *next caption* as a value — "VOUCHER NUMBER"
+followed by "DATE VOUCHER PREPARED" looked like a value — so the blank
+form was reported as filled in. The value now has to contain a digit.
+
+## 24. Verification (round 9)
+
+Backend **226 tests pass**, 1 warning. Pyflakes clean; frontend unchanged
+and clean. End to end through the HTTP route:
+
+```
+completed voucher   HTTP 200  rows=1  issues=[]
+                     ref=834-2201-004 carrier=FROST LOGISTICS total=4014.5
+                     linehaul=3700.0 fuel=314.5 fuel%=8.5
+blank form          HTTP 422  not_an_invoice
+                     "a blank government voucher form (SF 1034)"
+FAR instructions    HTTP 422  not_an_invoice
+                     "government instructions for completing a voucher form"
+```
+
+## 25. What this does not fix
+
+* **The FAR instructions still hold no invoice, and that is correct.** They
+  are guidance for filling in a form; there is nothing in them to audit.
+  What changed is that the app names what to upload instead — *"a completed
+  SF 1034, a voucher with the payee, the dates and the amounts filled in"*
+  — and audits it when it arrives.
+* **A missing total is not derived from quantity × unit price.** The SF
+  1034 bills that way, and it is tempting to work a total out from a line's
+  quantity and price. A line's product is *not* an invoice total on a
+  multi-row invoice, so a voucher whose charges arrive without a GRAND
+  TOTAL gets the honest "Row has no billed total" rather than a
+  miscalculated one.
+* **The live PDF round trip was not run from here.** The AI providers and
+  `vercel.app` are both unreachable from the sandbox, and the deployments
+  sit behind Vercel's login. The behaviour above was checked end to end
+  against the same ASGI app the deployment runs, with the provider's
+  answer substituted; the provider's own behaviour is covered by
+  `tests/test_llm_providers.py`.

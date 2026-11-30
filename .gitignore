@@ -7,3 +7,7 @@
 backend/*.db
 backend/*.db-journal
 *.tsbuildinfo
+
+# Documents downloaded from the published sources to test against. They are
+# large, and they are already listed with their links in SOURCES.md.
+examples/user-uploads/

@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
-from . import layout, llm
+from . import documents, layout, llm
 from .fields import cell_text, header_key, parse_amount, parse_date, parse_percent, round_money
 from .ingest_errors import IngestIssue, TooManyRows, UnreadableFile, UnsupportedFile
 from .notes import CONFIRM, NOTE, UNVERIFIABLE, note, normalise
@@ -424,16 +424,61 @@ def _read_pdf(result: IngestionResult, content: bytes) -> None:
             f"Invoice fields were read from PDF text by {provider} and validated field by field."
         )
         _accept_rows(result, rows, engine="pdf")
-    if not result.invoices:
-        reason = llm.LAST_ERROR or "no invoice fields were returned"
+        return
+    if rows is not None:
+        # The provider read the document and reported that it holds no
+        # invoice. That is an answer, not a failure, and it is a different
+        # answer from "the read failed".
+        _explain_no_invoice(result, pages)
+        return
+    reason = llm.LAST_ERROR or "the provider returned nothing"
+    result.issues.append(
+        IngestIssue(
+            "pdf_not_extracted",
+            f"PDF text was readable but no invoice fields could be extracted ({reason}).",
+            blocking=True,
+            hints=llm.failure_hints(reason),
+        )
+    )
+
+
+def _explain_no_invoice(result: IngestionResult, pages: list[tuple[int, str]]) -> None:
+    """Say what the document is, when the read succeeded and found no invoice.
+
+    A document that was read and turned out to hold no invoice is not a
+    failure of the tool. The reviewer needs to know what they uploaded, and
+    where to take it next.
+    """
+    kind = documents.classify(pages)
+    provider = llm.LAST_PROVIDER or "the AI provider"
+    if kind.is_invoice:
+        # The document looks like an invoice, so a provider that found none
+        # has not read it properly. That is a failed read, not an answer.
+        reason = llm.LAST_ERROR or f"{provider} did not find an invoice in it"
         result.issues.append(
             IngestIssue(
                 "pdf_not_extracted",
-                f"PDF text was readable but no invoice fields could be extracted ({reason}).",
+                f"This document looks like an invoice, but its fields could not be read ({reason}).",
                 blocking=True,
                 hints=llm.failure_hints(reason),
             )
         )
+        return
+
+    result.notes.append(
+        f"The document was read by {provider}; it holds no invoice, so there is nothing to audit."
+    )
+    result.issues.append(
+        IngestIssue(
+            "not_an_invoice",
+            (
+                "This document was read, but it does not contain an invoice to audit. "
+                f"It looks like {kind.label} ({documents.evidence_phrase(kind)})."
+            ),
+            blocking=True,
+            hints=documents.advice(kind),
+        )
+    )
 
 
 # --------------------------------------------------------------------------

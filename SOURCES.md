@@ -47,10 +47,10 @@ day, which is a different arithmetic entirely.
 
 | # | Document | Type | Link | Status |
 |---|---|---|---|---|
-| 9 | Port Houston Tariff No. 15 | Terminal tariff (PDF) | https://porthouston.com/wp-content/uploads/2024/12/v2-Tariff-15.-January-1-2025-12.5.24.pdf | Opened |
+| 9 | Port Houston Tariff No. 15 | Terminal tariff (PDF) | https://porthouston.com/wp-content/uploads/2024/12/v2-Tariff-15.-January-1-2025-12.5.24.pdf | **Run through the app** |
 | 10 | Port of Seattle Terminals Tariff No. 5 | Terminal tariff (PDF) | https://www.portseattle.org/sites/default/files/2025-11/Terminals%20Tariff%20No%205%2001.01.2026%20FINAL.pdf | Opened |
-| 11 | NC Ports Marine Terminal Operator Schedule #1 | Terminal tariff (PDF) | https://ncports.com/wp-content/uploads/2024/10/Marine-Terminal-Tariffs-and-Pricing-October-2024.pdf | Opened |
-| 12 | Port Everglades Terminal Tariff No. 001 | Terminal tariff (PDF) | https://cdn.prod.website-files.com/645d74e69705926c77972aad/6aa4219ebfdeb17ea099d986_TariffBasedServicesFees_2026-10-01.pdf | Opened |
+| 11 | NC Ports Marine Terminal Operator Schedule #1 | Terminal tariff (PDF) | https://ncports.com/wp-content/uploads/2024/10/Marine-Terminal-Tariffs-and-Pricing-October-2024.pdf | **Run through the app** |
+| 12 | Port Everglades Terminal Tariff No. 001 | Terminal tariff (PDF) | https://cdn.prod.website-files.com/645d74e69705926c77972aad/6aa4219ebfdeb17ea099d986_TariffBasedServicesFees_2026-10-01.pdf | **Run through the app** |
 
 ---
 
@@ -58,10 +58,10 @@ day, which is a different arithmetic entirely.
 
 | # | Document | Type | Link | Status |
 |---|---|---|---|---|
-| 13 | GSA Standard Form 1034, Public Voucher for Purchases and Services | **Government voucher** (PDF) | https://www.gsa.gov/system/files/SF1034-87c.pdf | Opened |
-| 14 | GSA GS30F040BA, Transportation and Logistics terms and conditions | **Federal contract** (PDF) | https://www.gsaadvantage.gov/ref_text/GS30F040BA/GS30F040BA_Terms_and_Conditions_GS30F040BA.pdf | From search |
-| 15 | GSA GS07F175AA, Aldevra federal price list | **Federal price list + contract** (PDF) | https://www.gsaadvantage.gov/ref_text/GS07F175AA/GS07F175AA_GSASchedulePricelistTextFile_20250623.pdf | Opened |
-| 16 | SF1034 / SF1035 payment instructions | Federal payment rules (PDF) | https://www.acquisition.gov/node/54106/printable/pdf | From search |
+| 13 | GSA Standard Form 1034, Public Voucher for Purchases and Services | **Government voucher** (PDF) | https://www.gsa.gov/system/files/SF1034-87c.pdf | **Run through the app** |
+| 14 | GSA GS30F040BA, Transportation and Logistics terms and conditions | **Federal contract** (PDF) | https://www.gsaadvantage.gov/ref_text/GS30F040BA/GS30F040BA_Terms_and_Conditions_GS30F040BA.pdf | **Run through the app** |
+| 15 | GSA GS07F175AA, Aldevra federal price list | **Federal price list + contract** (PDF) | https://www.gsaadvantage.gov/ref_text/GS07F175AA/GS07F175AA_GSASchedulePricelistTextFile_20250623.pdf | **Run through the app** |
+| 16 | SF1034 / SF1035 payment instructions | Federal payment rules (PDF) | https://www.acquisition.gov/node/54106/printable/pdf | **Run through the app** |
 
 **Why #13 matters:** SF1034 bills in *quantity × unit price = amount* with
 cost-per and a continuation sheet — a government form where the money is not
@@ -73,8 +73,8 @@ in a freight-style table at all.
 
 | # | Document | Type | Link | Status |
 |---|---|---|---|---|
-| 17 | Cargill Terre Haute Elevator, Schedule of Charges (US Warehouse Act) | **Warehouse schedule** (PDF) | https://www.bluewatershipping.com/uploads/files/3-6646%20Terre%20Haute%20Elevator%20APPROVED%2024-09-01.pdf | Opened |
-| 18 | Washington UTC Tariff No. 15-C, household goods | State tariff (PDF) | https://www.utc.wa.gov/sites/default/files/2021-02/Tariff%2015-C.PDF | Opened |
+| 17 | Cargill Terre Haute Elevator, Schedule of Charges (US Warehouse Act) | **Warehouse schedule** (PDF) | https://www.bluewatershipping.com/uploads/files/3-6646%20Terre%20Haute%20Elevator%20APPROVED%2024-09-01.pdf | **Run through the app** |
+| 18 | Washington UTC Tariff No. 15-C, household goods | State tariff (PDF) | https://www.utc.wa.gov/sites/default/files/2021-02/Tariff%2015-C.PDF | **Run through the app** |
 | 19 | Crowley international warehousing charges | Rate card (PDF) | https://www.crowley.com/wp-content/uploads/sites/7/2021/10/Warehousing-Charges-14th-Revised-1.pdf | From search |
 
 **Why #17 is worth its own line:** its storage rate is *one-seventh of one
@@ -157,6 +157,38 @@ correct result is *no terms*, and that is what
 | LTL invoice with a minimum charge floor | The floor is shown as its own line; fuel charged on the raised base is found. |
 | Invoice that states no fuel | Reported as "not stated", never as $0.00. |
 | Document with no fuel surcharge in it | No terms proposed; the reviewer is asked to enter the rate by hand. |
+
+---
+
+## The acceptance run: eleven documents through the audit box
+
+Every one of these was uploaded to the running app. None of them is an
+invoice, and the app now says so — by name, with the words that decided it.
+
+| # | Document | What it is | What the app says |
+|---|---|---|---|
+| 9 | Port Houston Tariff No. 15 | Terminal tariff | "a published tariff or schedule of charges" — upload under Contracts for its rates |
+| 11 | NC Ports Marine Terminal Operator Schedule #1 | Terminal tariff | as above |
+| 12 | Port Everglades Terminal Tariff No. 001 | Terminal tariff | as above |
+| 13 | GSA Standard Form 1034, Public Voucher | Blank government voucher form | "a government voucher form (SF 1034)" — a voucher has to be completed before there is anything to audit |
+| 14 | GSA GS30F040BA terms and conditions | Federal supply schedule price list | "a federal supply schedule price list" |
+| 15 | GSA GS07F175AA price list | Federal supply schedule price list | as above |
+| 16 | SF1034 / SF1035 payment instructions | Federal payment rules | "government instructions for completing a voucher form" — these are instructions, not a bill |
+| 17 | Cargill Terre Haute Schedule of Charges | Warehouse schedule | "a published tariff or schedule of charges" |
+| 18 | Washington UTC Tariff No. 15-C | State tariff | as above |
+| — | Canadian fuel programme 93000 | Fuel surcharge tariff | "a fuel surcharge tariff" — its terms are proposed under Contracts, per mile |
+| 28 | Evergreen rate sheet | Ocean rate sheet | "a published tariff or schedule of charges"; it publishes no fuel surcharge, so no terms are proposed |
+
+Two things this run changed in the app:
+
+- **A document that was read and holds no invoice is no longer reported as a
+  failure.** The provider answered "there is no invoice here", which is
+  correct, and the old message said the provider could not read the file
+  and suggested a text-based PDF — advice that could not help, because the
+  text was readable.
+- **The app now names the document.** The classification is shown with the
+  words that decided it, so a reviewer can check the call rather than take
+  it on trust.
 
 ## Known limits, stated plainly
 

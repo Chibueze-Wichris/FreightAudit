@@ -67,8 +67,9 @@ def ai_extractors() -> list:
     model on one provider must not stop a working key on another from being
     used.
     """
-    global LAST_ERROR
+    global LAST_ERROR, LAST_PROVIDER
     LAST_ERROR = None
+    LAST_PROVIDER = None
     if _ai_disabled():
         LAST_ERROR = "AI extraction is disabled by DISABLE_AI; deterministic parsing only."
         return []

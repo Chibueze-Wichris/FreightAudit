@@ -162,12 +162,14 @@ correct result is *no terms*, and that is what
 
 - **The PDF path needs a hosted AI key.** Without `OPENROUTER_API_KEY` or
   `GEMINI_API_KEY`, only the deterministic reader runs, and a visual invoice
-  PDF may not produce a row.
+  PDF may not produce a row. Both keys are set on the hosted backend, and
+  both providers are tried in turn: one provider being rate limited no
+  longer ends the attempt.
 - **Scanned PDFs are not supported.** The contract reader raises a clear
   error rather than guessing.
 - **The contract reader takes text PDFs only.** Rate sheets published as
   spreadsheets are not accepted yet.
-- **The hosted frontend still has no `BACKEND_URL`.** Its `/api` rewrite
-  falls back to `127.0.0.1:8000`, so the deployed preview cannot reach the
-  backend. This is a real deployment defect and is still open.
+- **The hosted frontend's `BACKEND_URL` was missing.** Its `/api` rewrite
+  fell back to `127.0.0.1:8000`, so the deployed app could not reach the
+  backend. It now points at the deployed backend.
 - **Accessorial and date-tier clauses are out of scope for this pilot.**

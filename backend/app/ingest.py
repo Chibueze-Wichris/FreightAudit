@@ -419,7 +419,10 @@ def _read_pdf(result: IngestionResult, content: bytes) -> None:
     rows = llm.extract_invoice_pdf(pages)
     result.engine = "pdf"
     if rows:
-        result.notes.append("Invoice fields were read from PDF text and validated field by field.")
+        provider = llm.LAST_PROVIDER or "the AI provider"
+        result.notes.append(
+            f"Invoice fields were read from PDF text by {provider} and validated field by field."
+        )
         _accept_rows(result, rows, engine="pdf")
     if not result.invoices:
         reason = llm.LAST_ERROR or "no invoice fields were returned"

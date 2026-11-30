@@ -155,3 +155,32 @@ def test_a_provider_that_is_not_configured_is_not_called(monkeypatch):
 
     assert called == ["prompt"]
     assert json.dumps  # keep the import meaningful
+
+
+def test_a_stale_provider_name_is_not_reported_for_the_next_call(monkeypatch):
+    """The provider that answered last time is not the provider that answers now."""
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    llm.LAST_PROVIDER = "openrouter:old/model"
+
+    llm.ai_extractors()
+
+    assert llm.LAST_PROVIDER is None
+
+
+def test_the_result_names_the_provider_that_answered(monkeypatch):
+    """A reviewer can see which provider read the PDF."""
+    from pathlib import Path
+
+    from app import ingest
+
+    pdf = Path(__file__).parent / "fixtures" / "rate-sheets" / "hls.pdf"
+
+    def fake_extract(pages):
+        llm.LAST_PROVIDER = "gemini:gemini-2.5-flash"
+        return [{"reference": "INV-1", "carrier": "ACME", "billed_total": 10.0}]
+
+    monkeypatch.setattr(llm, "extract_invoice_pdf", fake_extract)
+
+    result = ingest.parse_upload("invoice.pdf", pdf.read_bytes())
+
+    assert any("gemini:gemini-2.5-flash" in note for note in result.notes)

@@ -193,3 +193,33 @@ Two smaller fixes came out of the same document:
   number is above 12 can only be month-first. When the document does not
   say, the US convention is used and the reviewer is told the date was a
   judgment call.
+
+## Which AI provider answers
+
+The PDF path is the only part of the reader that talks to someone else's
+service, and it is the part that fails. A deployment had both an OpenRouter
+key and a Gemini key set, and it called OpenRouter only. Every free
+OpenRouter model was rate limited (HTTP 429), so the extraction failed with
+a message that blamed the model — while a working Gemini key sat unused.
+
+- **A configured provider is a promise to try it.** `ai_extractors()` used
+  to return the first configured backend, so one provider's bad day was the
+  end of the attempt. It now returns every configured provider and each is
+  tried in turn. A failure on one is not a failure of the extraction.
+- **Rate limited is not broken.** A 429 gets one short pause and a retry,
+  then the next model, then the next provider. The message says "rate
+  limited" instead of passing the provider's error blob through.
+- **A failure report should name everything it tried.** When every provider
+  has failed, the error names all of them. "OpenRouter failed" alone would
+  have sent the reader looking at the wrong key.
+- **Advice has to match the failure.** The hint under a failed extraction
+  used to say "configure OPENROUTER_API_KEY" no matter what had gone wrong,
+  which told someone to add a key they had already added. Missing
+  configuration, rate limiting, a rejected key, and an unreadable document
+  are four different problems with four different answers.
+- **The model list is configuration, not code.** `OPENROUTER_MODELS` and
+  `GEMINI_MODELS` take a comma-separated list, so a key that has quota for
+  one model is not held hostage by another that does not.
+- **Which provider answered is worth saying out loud.** The result names
+  it, so "the fallback worked" is visible rather than inferred.
+

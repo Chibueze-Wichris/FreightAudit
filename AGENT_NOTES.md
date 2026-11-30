@@ -176,12 +176,16 @@ keeping five megabytes of published PDFs in the repository.
 
 ## Where the deployed app stands
 
-PRs #17 to #22 are merged; `main` is at `37def8f` and both Vercel
-projects are PROMOTED at that commit — backend `dpl_3Txhkzfdf2vbSFnDTdS3ykLCznuq`
-and frontend `dpl_E5vMBuZWcbd1VB4qxuZouYUDUuh7`. The backend has both AI
-keys in its runtime environment. The frontend has `BACKEND_URL`, without
-which its `/api` rewrite pointed at `127.0.0.1:8000` and the deployed app
-could not reach the backend at all.
+PRs #17 to #23 are merged; `main` is at `4f6f188`. The backend is PROMOTED
+at that commit — `dpl_H3m6joffs533opTSKHojaTM6GyVP` — and the frontend is
+PROMOTED at `dpl_E5vMBuZWcbd1VB4qxuZouYUDUuh7`, which is `37def8f`: PR #23
+changed no frontend file, and Vercel only rebuilds the projects a change
+touches (`enableAffectedProjectsDeployments`), so the frontend was left
+alone and is already current.
+
+The backend has both AI keys in its runtime environment. The frontend has
+`BACKEND_URL`, without which its `/api` rewrite pointed at
+`127.0.0.1:8000` and the deployed app could not reach the backend at all.
 
 Two things about the deployment that are not code:
 

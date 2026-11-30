@@ -158,6 +158,16 @@ that could not help.
   read.** If the document looks like an invoice and the provider found
   none, the provider has not read it properly, and the message says that
   rather than calling it "not an invoice".
+- **A blank SF 1034 and a completed one are different documents.** The
+  form's captions are the same either way, so the reader tells them apart
+  by whether the page carries the payee's own figures — a voucher number
+  with a value, a date written next to the voucher's own date caption, or
+  an amount the payee entered. The form's printed figures (the "$1.00"
+  beside two equals signs, "Revised October 1987", the numbered notes at
+  the foot) do not count. A completed voucher is a bill — the FAR calls
+  the form the "process-form of invoice" — so it is audited like one, and
+  a failed read on it says what to check on the page instead of suggesting
+  a different file.
 
 The eleven documents in `SOURCES.md` were uploaded to the running app to
 check this. All eleven are named correctly. The classifier's tests quote

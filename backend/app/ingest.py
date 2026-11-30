@@ -460,7 +460,7 @@ def _explain_no_invoice(result: IngestionResult, pages: list[tuple[int, str]]) -
                 "pdf_not_extracted",
                 f"This document looks like an invoice, but its fields could not be read ({reason}).",
                 blocking=True,
-                hints=llm.failure_hints(reason),
+                hints=llm.failure_hints(reason) + documents.read_failure_advice(kind),
             )
         )
         return

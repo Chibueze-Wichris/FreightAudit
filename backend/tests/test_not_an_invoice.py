@@ -178,3 +178,92 @@ def test_an_unrecognised_document_is_not_named_as_something():
 
     assert "No fuel surcharge terms could be read" in summary
     assert "looks like" not in summary
+
+
+# --------------------------------------------------------------------------
+# The voucher that has been filled in
+# --------------------------------------------------------------------------
+#
+# A completed SF 1034 is a bill. The FAR calls the form the "process-form
+# of invoice" (FAR 1232.905-70(a)), and it claims money in quantity x unit
+# price = amount. Refusing it would refuse the very document this app
+# exists to audit.
+
+COMPLETED_VOUCHER = (
+    "PUBLIC VOUCHER FOR PURCHASES AND SERVICES OTHER THAN PERSONAL\n"
+    "VOUCHER NUMBER 834-2201-004\n"
+    "DATE VOUCHER PREPARED 2026-03-11\n"
+    "DATE INVOICE RECEIVED 2026-03-12\n"
+    "ARTICLES OR SERVICES QUANTITY UNIT PRICE COST PER AMOUNT\n"
+    "Freight, LTL, Chicago IL to Denver CO 2 1,850.00 1,850.00 3,700.00\n"
+    "Fuel surcharge 8.5% 1,850.00 314.50 314.50\n"
+    "GRAND TOTAL $4,014.50\n"
+    "PAYEE'S NAME AND ADDRESS: FROST LOGISTICS LLC, Chicago IL\n"
+)
+
+
+def test_a_filled_in_voucher_is_audited(provider):
+    provider(
+        [
+            {
+                "reference": "834-2201-004",
+                "carrier": "FROST LOGISTICS",
+                "invoice_date": "2026-03-11",
+                "billed_total": 4014.50,
+                "linehaul": 3700.00,
+                "fuel_amount": 314.50,
+                "fuel_percent": 8.5,
+                "fuel_stated": True,
+                "lane": "Chicago-Denver",
+                "source_page": 1,
+            }
+        ]
+    )
+
+    result = ingest.parse_upload("sf1034.pdf", _pdf(COMPLETED_VOUCHER))
+
+    assert len(result.invoices) == 1
+    assert result.invoices[0]["reference"] == "834-2201-004"
+    assert result.invoices[0]["billed_total"] == 4014.50
+    assert not result.issues
+
+
+def test_a_filled_in_voucher_the_provider_could_not_read_is_a_failed_read(provider):
+    """It holds an invoice, so a provider that found none has not read it.
+    That is a failed read, not "there is no invoice here"."""
+    provider([])
+
+    result = ingest.parse_upload("sf1034.pdf", _pdf(COMPLETED_VOUCHER))
+
+    assert [issue.code for issue in result.issues] == ["pdf_not_extracted"]
+    assert "looks like an invoice" in result.issues[0].message
+
+
+def test_a_filled_in_voucher_that_could_not_be_read_says_what_to_check(provider):
+    """The generic advice -- "try a different file" -- is wrong here. The
+    file is right and the read failed."""
+    provider([])
+
+    result = ingest.parse_upload("sf1034.pdf", _pdf(COMPLETED_VOUCHER))
+
+    hints = result.issues[0].hints
+    assert any("SF 1034" in hint for hint in hints)
+    assert any("voucher number" in hint.lower() for hint in hints)
+
+
+def test_a_blank_voucher_is_still_not_an_invoice(provider):
+    """The other half of the same form."""
+    provider([])
+
+    result = ingest.parse_upload(
+        "sf1034.pdf",
+        _pdf(
+            "PUBLIC VOUCHER FOR PURCHASES AND SERVICES OTHER THAN PERSONAL\n"
+            "VOUCHER NUMBER\nDATE VOUCHER PREPARED\nPAYEE'S NAME AND ADDRESS\n"
+            "ARTICLES OR SERVICES QUANTITY UNIT PRICE COST PER AMOUNT\n"
+            "=$ =$1.00\nStandard Form 1034 Revised October 1987\n"
+        ),
+    )
+
+    assert [issue.code for issue in result.issues] == ["not_an_invoice"]
+    assert any("completed SF 1034" in hint for hint in result.issues[0].hints)

@@ -124,6 +124,33 @@ scratchpad that keeps the reasoning honest across a long session.
   still runs `6db8741` (the previous merge) until this lands on `main`.
 - Then: backend suite, TypeScript, build, commit, push.
 
+## Where the deployed app stands
+
+PRs #17 to #20 are merged; `main` is at `10b816d` and both Vercel
+projects are PROMOTED at that commit. The backend has both AI keys in its
+runtime environment. The frontend now has `BACKEND_URL`, without which its
+`/api` rewrite pointed at `127.0.0.1:8000` and the deployed app could not
+reach the backend at all.
+
+Two things about the deployment that are not code:
+
+- **Both deployments are behind Vercel's deployment protection**
+  (`ssoProtection: all_except_custom_domains`). Anyone who is not signed
+  in to this Vercel account gets a login page instead of the app. There
+  are no custom domains on either project, so nothing is exempt.
+- **The AI keys are scoped to production only.** A preview deployment of
+  the backend has `DATABASE_URL` and `JWT_SECRET` but neither AI key, so
+  the PDF path there reports that no provider is configured. That is the
+  correct message for that deployment; it is not a missing key.
+
+The one thing that could not be checked from the sandbox: the providers
+themselves are unreachable from here (`openrouter.ai` and
+`generativelanguage.googleapis.com` both time out), and the deployments
+are behind Vercel's login, so the live PDF round trip has to be run from
+a browser signed in to Vercel. The fallback logic itself is covered by
+`tests/test_llm_providers.py`.
+
+
 ## The published surcharge table
 
 Most US LTL carriers do not publish one fuel percentage. They publish a

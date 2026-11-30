@@ -33,6 +33,8 @@ def build_bridge(
     linehaul: float | None = None,
     tax_label: str = "Tax",
     evidence: dict[str, str] | None = None,
+    minimum_charge: float | None = None,
+    charges: list[tuple[str, float, str]] | None = None,
 ) -> dict | None:
     """Build the component bridge from the document's stated amounts.
 
@@ -45,6 +47,13 @@ def build_bridge(
     reviewer can open the source and check the number rather than take the
     bridge on trust.
 
+    Two shapes that LTL invoices use are handled here. A **minimum charge**
+    is a floor: the charge cannot fall below it, so the document raises the
+    base to the floor and applies everything else to the raised amount. The
+    bridge shows that raise as its own line rather than hiding it in the
+    difference. `charges` are the charges the document itemises *after* the
+    base is settled, each with the cell it was read from.
+
     The result is:
 
         {
@@ -55,7 +64,7 @@ def build_bridge(
         }
 
     The `kind` tells the reader how to treat a line: `items`, `discount` and
-    `tax` are additions to the total, `subtotal` is a checkpoint, and `other`
+    `tax` are additions to the total, `subtotal` is a checkpoint, `other`
     is an amount the document does not itemise.
     """
     if total in (None, 0.0):
@@ -72,11 +81,11 @@ def build_bridge(
     added = 0.0  # the sum of the lines that are additions to the total
     explained = True  # does every part of the total have a stated cause?
 
-    def line(label: str, amount: float, kind: str) -> dict:
+    def line(label: str, amount: float, kind: str, source: str | None = None) -> dict:
         entry = {"label": label, "amount": amount, "kind": kind}
-        source = evidence.get(kind)
-        if source:
-            entry["source"] = source
+        origin = source if source is not None else evidence.get(kind)
+        if origin:
+            entry["source"] = origin
         return entry
 
     if gross is not None:
@@ -101,6 +110,26 @@ def build_bridge(
                 f"The stated subtotal ({stated_subtotal:,.2f}) does not match the line items less "
                 f"the discount ({discounted:,.2f})."
             )
+
+    # A minimum charge is a floor. The document states the base the charges
+    # are applied to, and where that base sits above the discounted subtotal
+    # the difference is the floor being applied. It is shown as its own line
+    # because it is a real part of the arithmetic, not an unexplained gap.
+    if minimum_charge is not None:
+        floor = round_money(minimum_charge)
+        base = discounted if discounted is not None else stated_subtotal
+        if base is not None and floor - base > TOLERANCE:
+            uplift = round_money(floor - base)
+            lines.append(
+                line(f"Minimum charge applied (raised to {floor:,.2f})", uplift, "minimum")
+            )
+            added += uplift
+            discounted = floor
+
+    # Charges the document itemises after the base is settled.
+    for label, amount, source in charges or []:
+        lines.append(line(label, round_money(amount), "charge", source))
+        added += round_money(amount)
 
     # A tax line is shown only when the arithmetic supports it. The tax may be
     # charged on the subtotal or on the gross line items; whichever makes the

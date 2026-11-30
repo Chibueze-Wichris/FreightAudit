@@ -17,6 +17,10 @@ Known extraction failure modes this adapter is written around:
   and answer in prose or fenced code blocks. Extraction is therefore tolerant.
 * Free models are rate limited (HTTP 429) and the free model list churns, so
   model discovery is cached and failures move on to the next candidate.
+* **Every configured provider is tried.** A deployment with both an
+  OpenRouter key and a Gemini key used to call OpenRouter only, so a
+  rate-limited free model on one provider stranded a perfectly good key on
+  another. The providers are now tried in turn.
 * `LAST_ERROR` is set per attempt so the API can explain *why* AI was skipped
   rather than reporting a generic failure.
 """
@@ -34,6 +38,10 @@ LAST_PROVIDER: str | None = None
 
 _FREE_MODELS_CACHE: tuple[float, list[str]] | None = None
 _TIMEOUT = float(os.getenv("AI_TIMEOUT_SECONDS", "20"))
+# A rate-limited provider is usually busy for a moment rather than broken, so
+# one short pause is taken before moving on. Kept short: this runs inside a
+# request the reviewer is waiting on.
+_RATE_LIMIT_PAUSE = float(os.getenv("AI_RATE_LIMIT_PAUSE_SECONDS", "2"))
 
 INVOICE_FIELDS = (
     "reference",
@@ -48,24 +56,44 @@ INVOICE_FIELDS = (
 )
 
 
-def ai_extractor():
-    """Return the first configured extraction backend, or None.
+def ai_extractors() -> list:
+    """Every configured extraction backend, in the order they should be tried.
 
     Checked in order: OpenRouter, then Gemini. Read per call rather than at
     import time so tests (and deployments) can switch providers via env vars
     without restarting the process.
+
+    Both providers are returned, not just the first: a rate-limited free
+    model on one provider must not stop a working key on another from being
+    used.
     """
     global LAST_ERROR
     LAST_ERROR = None
     if _ai_disabled():
         LAST_ERROR = "AI extraction is disabled by DISABLE_AI; deterministic parsing only."
-        return None
+        return []
+    backends = []
     if os.getenv("OPENROUTER_API_KEY"):
-        return _openrouter
+        backends.append(_openrouter)
     if os.getenv("GEMINI_API_KEY"):
-        return _gemini
-    LAST_ERROR = "No AI provider configured (OPENROUTER_API_KEY / GEMINI_API_KEY unset); deterministic parsing only."
-    return None
+        backends.append(_gemini)
+    if not backends:
+        LAST_ERROR = (
+            "No AI provider configured (OPENROUTER_API_KEY / GEMINI_API_KEY unset); "
+            "deterministic parsing only."
+        )
+    return backends
+
+
+def ai_extractor():
+    """The first configured extraction backend, or None.
+
+    Kept for callers that want a single provider. `ai_extractors()` is what
+    the extraction path uses, so that a failure on one provider falls through
+    to the next.
+    """
+    backends = ai_extractors()
+    return backends[0] if backends else None
 
 
 def _ai_disabled() -> bool:
@@ -142,6 +170,13 @@ def unwrap_mapping(payload: dict | list | None) -> dict[str, str] | None:
 
 
 def _get_free_openrouter_models() -> list[str]:
+    """The free models to try, best first.
+
+    Free models are rate limited individually and the list churns, so several
+    candidates are tried in turn. `openrouter/free` is the router that picks
+    whichever free model has capacity, which is the most likely to answer
+    when the named free models are all busy.
+    """
     global _FREE_MODELS_CACHE
     now = time.time()
     if _FREE_MODELS_CACHE and now - _FREE_MODELS_CACHE[0] < 600:
@@ -153,11 +188,22 @@ def _get_free_openrouter_models() -> list[str]:
         free_ids = [m["id"] for m in data.get("data", []) if str(m.get("id", "")).endswith(":free")]
         preferred = [m for m in free_ids if "qwen" in m.lower() or "llama" in m.lower()]
         others = [m for m in free_ids if m not in preferred]
-        models = (preferred + others)[:4] + ["openrouter/free"]
+        models = preferred[:4] + ["openrouter/free"] + others[:4]
         _FREE_MODELS_CACHE = (now, models)
         return models
     except Exception:
         return ["openrouter/free"]
+
+
+def _openrouter_models() -> list[str]:
+    """The models to try on OpenRouter, from the environment first."""
+    explicit = os.getenv("OPENROUTER_MODELS", "").strip()
+    if explicit:
+        return [model.strip() for model in explicit.split(",") if model.strip()]
+    single = os.getenv("OPENROUTER_MODEL", "").strip()
+    if single:
+        return [single]
+    return _get_free_openrouter_models()
 
 
 def _openrouter(prompt: str) -> dict | list | None:
@@ -165,9 +211,9 @@ def _openrouter(prompt: str) -> dict | list | None:
     api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
         return None
-    env_model = os.getenv("OPENROUTER_MODEL")
-    models = [env_model] if env_model else _get_free_openrouter_models()
+    models = _openrouter_models()
     url = "https://openrouter.ai/api/v1/chat/completions"
+    rate_limited = 0
     for model in models:
         payload = {
             "model": model,
@@ -199,11 +245,25 @@ def _openrouter(prompt: str) -> dict | list | None:
             LAST_ERROR = f"OpenRouter ({model}) returned non-JSON output"
         except urllib.error.HTTPError as e:
             body = _read_body(e)
+            if e.code == 429:
+                # The model is busy, not broken. A short wait can clear it,
+                # and the next model is tried either way.
+                rate_limited += 1
+                LAST_ERROR = f"OpenRouter ({model}) HTTP 429: rate limited"
+                if rate_limited == 1:
+                    time.sleep(_RATE_LIMIT_PAUSE)
+                continue
             LAST_ERROR = f"OpenRouter ({model}) HTTP {e.code}: {body}"
             if e.code in (401, 402, 403):
                 break  # credential/quota problem: no other model will help
         except Exception as e:
             LAST_ERROR = f"OpenRouter ({model}) error: {e}"
+    if rate_limited and rate_limited == len(models):
+        LAST_ERROR = (
+            f"all {len(models)} OpenRouter models were rate limited (HTTP 429). "
+            "Set OPENROUTER_MODEL to a model your key has quota for, or add a "
+            "provider key of your own."
+        )
     return None
 
 
@@ -220,7 +280,13 @@ def _gemini(prompt: str) -> dict | list | None:
     if not api_key:
         return None
     env_model = os.getenv("GEMINI_MODEL")
-    models = [env_model] if env_model else list(DEFAULT_GEMINI_MODELS)
+    explicit = os.getenv("GEMINI_MODELS", "").strip()
+    if explicit:
+        models = [model.strip() for model in explicit.split(",") if model.strip()]
+    elif env_model:
+        models = [env_model]
+    else:
+        models = list(DEFAULT_GEMINI_MODELS)
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0},
@@ -243,9 +309,12 @@ def _gemini(prompt: str) -> dict | list | None:
                 LAST_ERROR = f"Gemini ({model}) returned non-JSON output"
                 break
             except urllib.error.HTTPError as e:
-                LAST_ERROR = f"Gemini ({model}) HTTP {e.code}: {_read_body(e)}"
+                if e.code == 429:
+                    LAST_ERROR = f"Gemini ({model}) HTTP 429: rate limited"
+                else:
+                    LAST_ERROR = f"Gemini ({model}) HTTP {e.code}: {_read_body(e)}"
                 if e.code in (429, 503) and attempt == 0:
-                    time.sleep(1.5)
+                    time.sleep(_RATE_LIMIT_PAUSE)
                     continue
                 if e.code in (400, 401, 403):
                     return None  # bad key or bad request: no fallback helps
@@ -261,6 +330,46 @@ def _read_body(error: urllib.error.HTTPError) -> str:
         return error.read().decode("utf-8", errors="replace")[:300]
     except Exception:
         return "<no body>"
+
+
+def failure_hints(error: str | None = None) -> list[str]:
+    """What the reader can do about an AI extraction failure.
+
+    The advice depends on why it failed. Telling someone to add a key they
+    have already added is worse than saying nothing.
+    """
+    message = (error if error is not None else LAST_ERROR) or ""
+    lowered = message.lower()
+
+    if "no ai provider configured" in lowered:
+        return [
+            "Configure OPENROUTER_API_KEY or GEMINI_API_KEY to extract invoice fields from PDFs.",
+            "Or export the same invoices as CSV/XLSX and upload that instead.",
+        ]
+    if "rate limit" in lowered or "429" in lowered:
+        hints = []
+        if os.getenv("OPENROUTER_API_KEY"):
+            hints.append(
+                "The AI providers were rate limited. Set OPENROUTER_MODEL (or GEMINI_MODEL) to a "
+                "model your key has quota for, or retry in a few minutes."
+            )
+        else:
+            hints.append(
+                "The AI provider was rate limited. Retry in a few minutes, or set "
+                "OPENROUTER_MODEL / GEMINI_MODEL to a model with quota."
+            )
+        hints.append("Or export the same invoices as CSV/XLSX and upload that instead.")
+        return hints
+    if "401" in lowered or "402" in lowered or "403" in lowered:
+        return [
+            "The AI provider rejected the key or the account has no credit. Check "
+            "OPENROUTER_API_KEY or GEMINI_API_KEY.",
+            "Or export the same invoices as CSV/XLSX and upload that instead.",
+        ]
+    return [
+        "The AI provider could not read this document. Try a text-based PDF, or export the "
+        "same invoices as CSV/XLSX and upload that instead.",
+    ]
 
 
 # --------------------------------------------------------------------------
@@ -320,14 +429,16 @@ Return a JSON array of objects, each with:
 - "carrier": string (carrier or vendor name)
 - "invoice_date": string (YYYY-MM-DD format)
 - "billed_total": number (total amount billed)
-- "linehaul": number (base freight charge, or 0 if not listed)
-- "fuel_amount": number (fuel surcharge amount, or 0 if not listed)
-- "fuel_percent": number (fuel surcharge %, or 0 if not listed)
+- "linehaul": number (base freight charge, or null if not listed)
+- "fuel_amount": number (fuel surcharge amount, or null if not listed)
+- "fuel_percent": number (fuel surcharge %, or null if not listed)
+- "fuel_stated": boolean (true only if the document prints a fuel surcharge figure, even $0.00; false if the document does not mention fuel)
 - "lane": string (origin-destination, or "")
 - "source_page": integer (1-based page number)
 
 Copy figures exactly as printed. Do not add charges that are not in the text.
-If a value is missing, use 0 for numbers and "" for strings.
+A fuel surcharge the document does not print is null, not 0: a 0 would claim
+"no fuel was billed" when the document says nothing about fuel at all.
 
 Document:
 {snippet[:15000]}
@@ -353,9 +464,10 @@ Each object must have these keys:
 - "carrier": string (carrier, logistics company, or vendor name)
 - "invoice_date": string (YYYY-MM-DD format)
 - "billed_total": number (grand total / total amount billed)
-- "linehaul": number (base freight charge, or 0 if not listed)
-- "fuel_amount": number (fuel surcharge amount, or 0 if not listed)
-- "fuel_percent": number (fuel surcharge %, or 0 if not listed)
+- "linehaul": number (base freight charge, or null if not listed)
+- "fuel_amount": number (fuel surcharge amount, or null if not listed)
+- "fuel_percent": number (fuel surcharge %, or null if not listed)
+- "fuel_stated": boolean (true only if the sheet prints a fuel surcharge figure, even $0.00; false if the sheet does not mention fuel)
 - "lane": string (origin-destination, or "")
 
 Spreadsheet text:
@@ -365,7 +477,22 @@ Spreadsheet text:
 
 
 def _call(prompt: str) -> dict | list | None:
-    extractor = ai_extractor()
-    if extractor is None:
-        return None
-    return extractor(prompt)
+    """Run the prompt against every configured provider until one answers.
+
+    A provider that fails does not end the attempt: the next one is tried.
+    Only when every configured provider has failed is the failure reported,
+    and then the report names all of them, so the reader is told what was
+    tried rather than only the last failure.
+    """
+    global LAST_ERROR
+    failures: list[str] = []
+    for extractor in ai_extractors():
+        payload = extractor(prompt)
+        if payload is not None:
+            LAST_ERROR = None
+            return payload
+        if LAST_ERROR:
+            failures.append(LAST_ERROR)
+    if failures:
+        LAST_ERROR = " | ".join(failures)
+    return None

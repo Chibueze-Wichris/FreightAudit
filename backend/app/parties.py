@@ -157,7 +157,40 @@ def _looks_like_organisation(text: str) -> bool:
         return False  # a heading, not a company
     if any(len(token) < 2 for token in tokens):
         return False
+    if not _reads_as_a_name(text):
+        return False  # a phrase, not a name
     return any(token in _ORGANISATION_WORDS for token in tokens[1:])
+
+
+# Words that carry no capital of their own inside a name. Everything else in
+# a company name is capitalised.
+_NAME_CONNECTORS = {"of", "and", "the", "de", "du", "la", "le", "van", "von", "d/b/a", "&", "co"}
+
+
+def _reads_as_a_name(text: str) -> bool:
+    """Is this a name, or a phrase that happens to contain a company word?
+
+    "Flat fee carrier tariff" contains "carrier", so a word list alone would
+    read it as a company. But a company name does not run its words together
+    in sentence case: it is written in capitals throughout ("CROSSROADS
+    FREIGHT LINES") or with every word capitalised ("Swift Logistics"). A
+    phrase in sentence case is a description, and a description is never the
+    party being billed.
+    """
+    words = [word for word in re.split(r"[\s,]+", text.strip()) if word]
+    if not words:
+        return False
+    if all(word.isupper() for word in words):
+        return True  # an all-capitals name
+    for word in words:
+        stripped = word.strip(".,'&()")
+        if not stripped:
+            continue
+        if stripped.lower() in _NAME_CONNECTORS:
+            continue
+        if not stripped[:1].isupper():
+            return False  # a lower-case word in the middle: a phrase
+    return True
 
 
 def _score(candidate: dict, rows, payees: list[str], customers: list[str]) -> tuple[int, str]:

@@ -35,6 +35,7 @@ from typing import Any
 from . import layout, llm
 from .fields import cell_text, header_key, parse_amount, parse_date, parse_percent, round_money
 from .ingest_errors import IngestIssue, TooManyRows, UnreadableFile, UnsupportedFile
+from .notes import CONFIRM, NOTE, UNVERIFIABLE, note, normalise
 
 MAX_ROWS = 5000
 MAX_BYTES = 25 * 1024 * 1024
@@ -100,7 +101,9 @@ class IngestionResult:
     engine: str
     invoices: list[dict] = field(default_factory=list)
     issues: list[IngestIssue] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
+    # File-level warnings. Each carries the kind that says what it asks of
+    # the reviewer, like the notes attached to a row.
+    warnings: list[dict[str, str]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     truncated: bool = False
 
@@ -123,14 +126,21 @@ class IngestionResult:
     def partial(self) -> bool:
         return bool(self.invoices) and bool(self.row_issues)
 
-    def review_warnings(self) -> list[str]:
-        """Warnings worth showing beside the preview, de-duplicated."""
-        row_warnings = [w for inv in self.invoices for w in inv.get("warnings", [])]
+    def review_warnings(self) -> list[dict[str, str]]:
+        """Warnings about the file as a whole.
+
+        A row's own warnings travel on that row, next to the row's numbers.
+        Repeating them here as well meant every warning appeared twice: once
+        in the list above the preview and once beside the invoice it was
+        about. The file-level list is for the file.
+        """
         seen, out = set(), []
-        for warning in [*self.warnings, *row_warnings]:
-            if warning not in seen:
-                seen.add(warning)
-                out.append(warning)
+        for warning in self.warnings:
+            item = normalise(warning)
+            if not item["text"] or item["text"] in seen:
+                continue
+            seen.add(item["text"])
+            out.append(item)
         return out
 
     def as_dict(self) -> dict[str, Any]:
@@ -241,9 +251,12 @@ def _describe_formulas(result: IngestionResult, grids: list[layout.Grid]) -> Non
     unevaluated = [ref for grid in grids for ref in grid.unevaluated]
     if unevaluated:
         result.warnings.append(
-            f"This workbook calculates {formula_cells} of its amounts with formulas. "
-            f"{len(unevaluated)} of them could not be calculated here, so those amounts may be "
-            "missing until the file is opened and re-saved in Excel."
+            note(
+                f"This workbook calculates {formula_cells} of its amounts with formulas. "
+                f"{len(unevaluated)} of them could not be calculated here, so those amounts may be "
+                "missing until the file is opened and re-saved in Excel.",
+                UNVERIFIABLE,
+            )
         )
     else:
         result.notes.append(
@@ -415,10 +428,7 @@ def _read_pdf(result: IngestionResult, content: bytes) -> None:
                 "pdf_not_extracted",
                 f"PDF text was readable but no invoice fields could be extracted ({reason}).",
                 blocking=True,
-                hints=[
-                    "Configure OPENROUTER_API_KEY or GEMINI_API_KEY to extract invoice fields from PDFs.",
-                    "Or export the same invoices as CSV/XLSX and upload that instead.",
-                ],
+                hints=llm.failure_hints(reason),
             )
         )
 
@@ -506,9 +516,15 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
         )
 
     invoice: dict[str, Any] = {}
-    # Warnings the reader already knows about (a carrier inferred from the
-    # payment recipient, a linehaul derived from the line items).
-    warnings: list[str] = [str(note)[:300] for note in (raw.get("_warnings") or [])]
+    # Notes the reader already knows about (a carrier inferred from the
+    # payment recipient, a linehaul derived from the line items). Each one
+    # carries its kind, so the preview can tell a question that needs an
+    # answer from a fact that does not.
+    warnings: list[dict[str, str]] = [
+        {**normalise(item), "text": normalise(item)["text"][:300]}
+        for item in (raw.get("_warnings") or [])
+        if normalise(item)["text"]
+    ]
 
     billed = parse_amount(mapped.get("billed_total"))
     if billed is None:
@@ -545,14 +561,20 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
             blocking=False,
         )
         warnings.append(
-            f"Invoice {reference}: no readable date. Duplicate detection will use the reference and total only."
+            note(
+                f"Invoice {reference}: no readable date. Duplicate detection will use the reference and total only.",
+                UNVERIFIABLE,
+            )
         )
     else:
         invoice["invoice_date"] = parsed_date
         if ambiguous:
             warnings.append(
-                f"Invoice {reference}: date {mapped.get('invoice_date')!r} is ambiguous (day/month); "
-                f"read as {parsed_date}. Confirm before disputing."
+                note(
+                    f"Invoice {reference}: date {mapped.get('invoice_date')!r} is ambiguous (day/month); "
+                    f"read as {parsed_date}. Confirm before disputing.",
+                    CONFIRM,
+                )
             )
 
     for field_name in ("linehaul", "fuel_amount", "fuel_percent", "miles"):
@@ -575,34 +597,69 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
     # "this invoice says nothing about fuel" are different facts, and only the
     # first one is a zero. A missing figure has to be reported as unverifiable
     # rather than shown as $0.00.
-    fuel_stated = "fuel_amount" in mapped or "fuel_percent" in mapped
+    #
+    # The local readers know this from the document: they only produce a fuel
+    # field when they found one. The AI reader is asked to say so explicitly,
+    # because it is the only one that cannot tell "absent" from "zero" on its
+    # own -- and "0 if not listed" is exactly how a $0.00 that was never on
+    # the invoice gets invented.
+    if "fuel_stated" in raw:
+        fuel_stated = bool(raw["fuel_stated"])
+    else:
+        fuel_stated = "fuel_amount" in mapped or "fuel_percent" in mapped
     invoice["fuel_stated"] = fuel_stated
 
     if invoice["fuel_percent"] > 100:
         warnings.append(
-            f"Invoice {reference}: fuel surcharge {invoice['fuel_percent']}% is above 100%; check the column."
+            note(
+                f"Invoice {reference}: fuel surcharge {invoice['fuel_percent']}% is above 100%; check the column.",
+                UNVERIFIABLE,
+            )
         )
     if not fuel_stated:
         # The document says nothing about fuel. That is not the same as billing
         # no fuel: any fuel in the total is simply unverifiable, and saying so
         # beats a clean-looking audit that checked nothing.
         warnings.append(
-            f"Invoice {reference}: this invoice states no fuel surcharge, so the fuel cannot be "
-            "verified from the document. A $0.00 fuel figure here would mean 'not stated', "
-            "not 'no fuel billed'."
+            note(
+                f"Invoice {reference}: this invoice states no fuel surcharge, so the fuel cannot be "
+                "verified from the document. A $0.00 fuel figure here would mean 'not stated', "
+                "not 'no fuel billed'.",
+                UNVERIFIABLE,
+            )
         )
     if not invoice["linehaul"]:
         warnings.append(
-            f"Invoice {reference}: no linehaul was read, so the fuel surcharge cannot be "
-            "reconciled against an approved rate."
+            note(
+                f"Invoice {reference}: no linehaul was read, so the fuel surcharge cannot be "
+                "reconciled against an approved rate.",
+                UNVERIFIABLE,
+            )
         )
+    bridge = mapped.get("_bridge") or raw.get("_bridge")
     if invoice["linehaul"] and invoice["fuel_amount"] and invoice["billed_total"]:
         implied = invoice["linehaul"] + invoice["fuel_amount"]
         if abs(implied - invoice["billed_total"]) > 0.02:
-            warnings.append(
-                f"Invoice {reference}: linehaul + fuel ({implied:,.2f}) differs from the billed total "
-                f"({invoice['billed_total']:,.2f}); other charges may not be itemised."
-            )
+            # When the bridge itemises the difference, the reviewer should be
+            # told what it is made of, not warned that it might be missing.
+            itemised = _bridge_extras(bridge, implied)
+            if itemised:
+                warnings.append(
+                    note(
+                        f"Invoice {reference}: linehaul + fuel ({implied:,.2f}) is less than the billed "
+                        f"total ({invoice['billed_total']:,.2f}). The difference is itemised as "
+                        f"{itemised}.",
+                        NOTE,
+                    )
+                )
+            else:
+                warnings.append(
+                    note(
+                        f"Invoice {reference}: linehaul + fuel ({implied:,.2f}) differs from the billed total "
+                        f"({invoice['billed_total']:,.2f}); other charges may not be itemised.",
+                        NOTE,
+                    )
+                )
 
     invoice["lane"] = _text(mapped.get("lane"))
     invoice["source_page"] = _coerce_page(mapped.get("source_page"))
@@ -612,9 +669,13 @@ def validate_row(raw: dict, row_number: int | None = None) -> tuple[dict | None,
     bridge = mapped.get("_bridge") or raw.get("_bridge")
     if bridge:
         invoice["bridge"] = bridge
+
     components = mapped.get("_components") or raw.get("_components")
     if components:
         invoice["components"] = components
+    # A linehaul the reader worked out from the freight lines is not the same
+    # as a linehaul the invoice named, and the row has to say which it is.
+    invoice["linehaul_derived"] = bool(raw.get("_linehaul_derived"))
     if warnings:
         invoice["warnings"] = warnings
     invoice["fingerprint"] = fingerprint(invoice)
@@ -656,6 +717,29 @@ def _map_fields(raw: dict) -> dict[str, Any]:
 def _text(value) -> str:
     text = cell_text(value)
     return re.sub(r"\s+", " ", text)[:200]
+
+
+def _bridge_extras(bridge: dict | None, implied: float) -> str:
+    """The bridge lines that make up the difference between the money named
+    on the invoice and the total it billed.
+
+    Only used when the bridge reconciles: then these lines are the whole of
+    the difference, and naming them is more use to a reviewer than a warning
+    that something might be missing.
+    """
+    if not bridge or not bridge.get("reconciles"):
+        return ""
+    parts: list[str] = []
+    for entry in bridge.get("lines") or []:
+        kind = entry.get("kind")
+        if kind not in ("minimum", "charge", "tax", "other"):
+            continue
+        amount = float(entry.get("amount") or 0)
+        if abs(amount) < 0.01:
+            continue
+        label = entry.get("label") or kind
+        parts.append(f"{label} ({amount:,.2f})")
+    return "; ".join(parts)
 
 
 def _coerce_page(value) -> int:

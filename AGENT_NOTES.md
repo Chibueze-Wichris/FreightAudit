@@ -71,6 +71,20 @@ scratchpad that keeps the reasoning honest across a long session.
   first import, so per-file `setdefault` names only applied to whichever
   test module the runner imported first. Three files claimed three
   databases and all shared one. Now one explicit file, reset per module.
+- **A note is graded by what it asks of the reviewer.** `confirm` (a person
+  must decide something), `unverifiable` (something could not be checked
+  from the document), `note` (a neutral fact about how the file was read).
+  The three used to be rendered identically in amber, so a reviewer could
+  not tell which one needed them. The kind travels with the text through
+  the preview, into storage, and back out into the audit queue — a
+  question that only exists during the upload is a question that gets
+  lost.
+- **The hosted-AI prompt must ask for `null`, not `0`, for an unlisted
+  fuel figure.** It used to say "use 0 if not listed", which turned
+  "the document says nothing about fuel" into "the document bills no
+  fuel" — an unchecked invoice made to look checked. The prompt now asks
+  for `null` and states the figure's absence separately from its value
+  (`fuel_stated`).
 
 ## Things I checked and ruled out
 
@@ -104,4 +118,78 @@ scratchpad that keeps the reasoning honest across a long session.
   inferring it from which basis reconciles.
 - Extend the bridge to invoices with accessorial charges the document does
   itemise, so "Other charges (not itemised)" can become itemised lines.
+- Merge PR #17 when it is reviewed. Both Vercel projects (frontend and
+  backend) build the branch: preview deployments for commit `03adfe5` are
+  READY and all three GitHub checks pass. The *production* deployment
+  still runs `6db8741` (the previous merge) until this lands on `main`.
 - Then: backend suite, TypeScript, build, commit, push.
+
+## The published surcharge table
+
+Most US LTL carriers do not publish one fuel percentage. They publish a
+*table*: a price index, and for each band of that index, the surcharge that
+applies. XPO prints it as `At $2.90 but less than $2.95 | 27.00% | 54.00%`;
+AACT prints it as a pair of index columns followed by an LTL and a TL
+percentage. Both are read now, by `contracts._band_terms`.
+
+Three decisions are worth keeping:
+
+- **A table is not one percentage.** Which rate applies depends on the index
+  price on the day the shipment moved, so the proposal carries the table
+  (`fuel_percent_bands`) and leaves `fuel_percent` empty. Reducing it to a
+  single number would state a rate the document does not state.
+- **The audit against a table is weaker, and says so.** It can only prove
+  over-billing when the billed percentage is above *every* published rate,
+  because only then is it over-billed on any band. A billed rate that is one
+  of the published rates is confirmed as a published rate; the band itself
+  is reported as not verified, because the invoice does not carry the index
+  price that selects the band.
+- **A document with no fuel table must produce no terms.** The ocean carrier
+  tariffs in `tests/fixtures/rate-sheets/` say "rates include BAC (Bunker
+  Charge)" and carry no surcharge table. The reader returns "no fuel
+  surcharge terms could be read; enter the approved rate by hand" rather
+  than inventing a number, and `tests/test_published_corpus.py` holds that
+  line.
+
+The empty proposal now carries every term key as `None`, so the shape of a
+proposal does not depend on whether anything was read.
+
+## The LTL invoice shape
+
+A LTL invoice is not a spreadsheet of freight lines. It states a published
+base rate, takes a negotiated discount off it, checks the result against a
+minimum charge, and applies fuel and accessorials to whatever base
+survives. `examples/ltl-minimum-charge-sample.csv` is that shape, drawn
+from the annotated invoice published with *The Complete Guide to LTL
+Shipping*.
+
+Four things had to change to read it, and each is a decision worth keeping.
+
+- **A minimum charge is a floor, not a charge.** The document states the
+  base the charges are applied to. Where that base sits above the discounted
+  subtotal, the difference is the floor being applied, and the bridge shows
+  it as its own line (`kind: minimum`) instead of hiding it in a residual.
+  `tests/test_ltl_invoice_shapes.py` holds the arithmetic.
+- **A row that restates the rows above it is a checkpoint.** "Discounted
+  Base Charge" is the base the discount produced, not another charge. It is
+  the subtotal, and it is not added to the line items.
+- **A charge after the floor is still a charge.** Fuel is charged on the
+  *raised* base, so it sits after the minimum charge rather than among the
+  line items. It is kept apart from the items that made the base, and the
+  fuel is looked for in both groups.
+- **A document may state more than one identifier.** An invoice number *and*
+  a PRO number are the same invoice. The sheet was being split at the second
+  reference label, which separated the header naming the carrier and the
+  date from the rows carrying the money. A reference label now starts a new
+  invoice only once the current one has been closed by its total.
+
+Two smaller fixes came out of the same document:
+
+- **A phrase is not a party.** "Flat fee carrier tariff" contains
+  "carrier", so a word list read it as a company name. A company name does
+  not run its words together in sentence case: it is written in capitals
+  throughout, or with every word capitalised.
+- **The document usually says how it writes its dates.** A date whose first
+  number is above 12 can only be month-first. When the document does not
+  say, the US convention is used and the reviewer is told the date was a
+  judgment call.

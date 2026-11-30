@@ -29,6 +29,7 @@ from .db import Base, SessionLocal, engine, ensure_columns
 from .fields import carrier_key, round_money
 from .ingest import MAX_BYTES, parse_upload
 from .ingest_errors import IngestIssue
+from .notes import normalised
 from .reconcile import build_bridge
 
 Base.metadata.create_all(bind=engine)
@@ -291,7 +292,9 @@ def run_audit(req: AuditRequest, s: Session = Depends(db), user: m.User = Depend
             fingerprint=str(row["fingerprint"]),
             # Carry the preview's own notes forward: an invoice whose fuel
             # surcharge could not be checked must not look like a clean audit.
-            notes=[str(note)[:300] for note in (row.get("warnings") or [])][:10],
+            # The kind is kept, because "confirm the party being billed" is
+            # still an open question once the preview is gone.
+            notes=normalised(row.get("warnings"))[:10],
             # The reconciliation bridge is evidence, so it is stored with the
             # invoice rather than recomputed and possibly forgotten. It is
             # rebuilt here from the document's own components, so a bridge
@@ -359,7 +362,9 @@ def list_audits(s: Session = Depends(db), user: m.User = Depends(actor)):
                 "invoice_date": invoice.invoice_date,
                 "billed_total": invoice.billed_total,
                 "file_name": invoice.file_name,
-                "notes": invoice.notes or [],
+                # Notes keep their kind: a "confirm this" ask stays an ask
+                # once the preview is gone and the invoice sits in the queue.
+                "notes": normalised(invoice.notes or []),
                 "bridge": invoice.bridge or {},
                 "findings": [finding_out(f, invoice) for f in findings],
             }

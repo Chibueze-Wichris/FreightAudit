@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import llm  # noqa: E402
 from app.ingest import parse_upload  # noqa: E402
+from app.notes import texts  # noqa: E402
 
 EXAMPLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "examples")
 INVOICE_CSV = os.path.join(EXAMPLES, "someka-invoice-export.csv")
@@ -99,7 +100,7 @@ def test_the_inferred_carrier_is_flagged_for_confirmation():
     """The carrier was read from the payment recipient, not from a label."""
     result = read_invoice()
 
-    warnings = " ".join(result.invoices[0].get("warnings", []))
+    warnings = " ".join(texts(result.invoices[0].get("warnings")))
     assert "payment recipient" in warnings
     assert "Confirm" in warnings
 
@@ -109,7 +110,7 @@ def test_the_derived_linehaul_says_it_was_derived():
     result = read_invoice()
 
     assert result.invoices[0]["linehaul"] == 2025.00
-    warnings = " ".join(result.invoices[0].get("warnings", []))
+    warnings = " ".join(texts(result.invoices[0].get("warnings")))
     assert "does not name a linehaul" in warnings
 
 

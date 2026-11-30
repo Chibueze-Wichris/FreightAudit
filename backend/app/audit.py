@@ -18,10 +18,13 @@ The fuel rule follows the shape of the approved terms:
 | Approved term | Expected surcharge | Needs from the invoice |
 |---|---|---|
 | `fuel_percent` | linehaul x percent | a linehaul |
+| `fuel_percent_bands` | the published rate for the index band | the billed percentage |
 | `fuel_per_mile` | miles x rate + flat fee | the miles travelled |
 | `flat_fee` alone | the flat fee | nothing |
 """
 from decimal import ROUND_HALF_UP, Decimal
+
+from .notes import CONFIRM, NOTE, UNVERIFIABLE, note
 
 
 def cents(value) -> float:
@@ -61,14 +64,17 @@ def audit_invoice(invoice: dict, contract: dict, prior_fingerprints: set[str]) -
     return out
 
 
-def unchecked_rules(invoice: dict, contract: dict) -> list[str]:
+def unchecked_rules(invoice: dict, contract: dict) -> list[dict]:
     """The rules that could not be applied to this invoice, and why.
 
     An invoice with no findings is only reassuring if the rules actually ran.
     This says which did not, so the audit list can show "not fully checked"
     rather than a clean-looking row.
+
+    Each note carries its kind, so a rule that could not run is read as a
+    limit on what was checked rather than as a fault in the invoice.
     """
-    notes: list[str] = []
+    notes: list[dict] = []
     terms = contract.get("terms") or {}
     if not terms:
         return notes
@@ -80,29 +86,163 @@ def unchecked_rules(invoice: dict, contract: dict) -> list[str]:
     invoice_date = invoice.get("invoice_date") or ""
     if effective and invoice_date and invoice_date < effective:
         notes.append(
-            f"The approved terms took effect on {effective}, and this invoice is dated "
-            f"{invoice_date}, so no approved terms were in force for it."
+            note(
+                f"The approved terms took effect on {effective}, and this invoice is dated "
+                f"{invoice_date}, so no approved terms were in force for it.",
+                NOTE,
+            )
         )
         return notes
 
     if terms.get("fuel_per_mile") is not None:
         if not (invoice.get("miles") or 0) > 0:
             notes.append(
-                "The approved terms charge a fuel surcharge per mile, and this invoice does "
-                "not state the miles travelled, so the surcharge could not be checked."
+                note(
+                    "The approved terms charge a fuel surcharge per mile, and this invoice does "
+                    "not state the miles travelled, so the surcharge could not be checked.",
+                    UNVERIFIABLE,
+                )
             )
         return notes
 
+    bands = terms.get("fuel_percent_bands")
+    if bands and not terms.get("fuel_percent"):
+        return _band_notes(invoice, terms)
+
     if terms.get("fuel_percent") is not None and not (invoice.get("linehaul") or 0) > 0:
         notes.append(
-            "The approved terms charge a fuel surcharge as a percentage of the linehaul, and "
-            "this invoice does not state a linehaul, so the surcharge could not be checked."
+            note(
+                "The approved terms charge a fuel surcharge as a percentage of the linehaul, and "
+                "this invoice does not state a linehaul, so the surcharge could not be checked.",
+                UNVERIFIABLE,
+            )
         )
     return notes
 
 
 def _has_fuel_term(terms: dict) -> bool:
-    return any(terms.get(key) is not None for key in ("fuel_percent", "fuel_per_mile", "flat_fee"))
+    return any(
+        terms.get(key) is not None
+        for key in ("fuel_percent", "fuel_percent_bands", "fuel_per_mile", "flat_fee")
+    )
+
+
+def _band_notes(invoice: dict, terms: dict) -> list[dict]:
+    """What could and could not be checked against an approved rate table."""
+    notes: list[dict] = []
+    published = _published_rates(terms)
+    if not published:
+        return notes
+
+    billed_percent = invoice.get("fuel_percent")
+    if billed_percent is None:
+        notes.append(
+            note(
+                "The approved terms publish the fuel surcharge as a table of index bands, and this "
+                "invoice does not state the percentage that was billed, so the surcharge could not "
+                "be checked against the published rates.",
+                UNVERIFIABLE,
+            )
+        )
+        return notes
+
+    billed = float(billed_percent)
+    if any(abs(billed - rate) <= 0.005 for rate in published):
+        notes.append(
+            note(
+                f"The billed fuel percentage of {billed:.2f}% is one of the {len(published)} rates "
+                f"the approved table publishes, so it is a published rate.",
+                CONFIRM,
+            )
+        )
+    elif billed <= published[-1] + 0.005:
+        notes.append(
+            note(
+                f"The billed fuel percentage of {billed:.2f}% is not one of the {len(published)} "
+                f"rates the approved table publishes, and it is not above the highest published "
+                f"rate ({published[-1]:.2f}%), so which band applied cannot be determined here.",
+                UNVERIFIABLE,
+            )
+        )
+
+    notes.append(
+        note(
+            "Which band of the approved table applies depends on the "
+            f"{terms.get('fuel_index') or 'index price'} on the shipment date, which this invoice "
+            "does not state. The band itself has not been verified.",
+            UNVERIFIABLE,
+        )
+    )
+    return notes
+
+
+def _published_rates(terms: dict) -> list[float]:
+    """Every rate the approved table publishes, lowest first."""
+    rates: set[float] = set()
+    for band in terms.get("fuel_percent_bands") or []:
+        for rate in band.get("rates") or []:
+            value = float(rate)
+            if 0 < value <= 100:
+                rates.add(round(value, 4))
+    return sorted(rates)
+
+
+def _band_finding(invoice: dict, contract: dict, evidence_common: dict) -> dict | None:
+    """Check a billed percentage against an approved table of published rates.
+
+    A table cannot say what the surcharge *should* have been without knowing
+    the index price on the day the shipment moved, which the invoice does not
+    carry. So the rule is deliberately weaker than the single-rate rule, and
+    only claims what the table can support:
+
+    * a billed rate above every published rate is over-billed on any band;
+    * a billed rate that is one of the published rates is a published rate;
+    * anything else cannot be resolved without the index price.
+    """
+    terms = contract.get("terms") or {}
+    published = _published_rates(terms)
+    if not published:
+        return None
+
+    billed_percent = invoice.get("fuel_percent")
+    if billed_percent is None:
+        return None  # the invoice does not state a rate; the unchecked-rule note says so
+
+    billed = float(billed_percent)
+    highest = published[-1]
+
+    if billed <= highest + 0.005:
+        return None  # at or below the highest published rate: not provably over-billed
+
+    expected = cents(highest)
+    actual = cents(invoice.get("fuel_amount") or 0)
+    variance = cents(actual - expected)
+    if variance <= 0.01:
+        return None
+
+    evidence = {
+        **evidence_common,
+        "contract_id": contract.get("id"),
+        "contract_source": contract.get("source_name"),
+        "published_rate_count": len(published),
+        "highest_published_rate": highest,
+        "lowest_published_rate": published[0],
+        "billed_fuel_percent": billed,
+        "fuel_index": terms.get("fuel_index"),
+        "formula": "billed percentage against the highest rate the approved table publishes",
+    }
+    return dict(
+        rule="fuel",
+        billed=actual,
+        expected=expected,
+        variance=variance,
+        explanation=(
+            f"Fuel billed at {billed:.2f}%, which is above the highest rate the approved table "
+            f"publishes ({highest:.2f}%). A surcharge above every published rate is over-billed "
+            f"on any band of the table."
+        ),
+        evidence=evidence,
+    )
 
 
 def _fuel_finding(invoice: dict, contract: dict, evidence_common: dict) -> dict | None:
@@ -111,6 +251,9 @@ def _fuel_finding(invoice: dict, contract: dict, evidence_common: dict) -> dict 
     percent = terms.get("fuel_percent")
     per_mile = terms.get("fuel_per_mile")
     flat_fee = terms.get("flat_fee") or 0
+
+    if terms.get("fuel_percent_bands") and percent is None and per_mile is None:
+        return _band_finding(invoice, contract, evidence_common)
 
     linehaul = invoice.get("linehaul") or 0
     miles = invoice.get("miles") or 0

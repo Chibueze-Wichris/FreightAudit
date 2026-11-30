@@ -23,6 +23,7 @@ import pytest
 from openpyxl import Workbook
 
 from app import llm
+from app.notes import texts  # noqa: E402
 from app.ingest import parse_upload
 
 
@@ -168,7 +169,7 @@ def test_an_invoice_with_no_linehaul_says_the_fuel_cannot_be_checked():
 
     assert [r["reference"] for r in result.invoices] == ["INV-9"]
     assert any(issue.code == "unverifiable_fuel" for issue in result.file_issues)
-    warnings = result.invoices[0].get("warnings", [])
+    warnings = texts(result.invoices[0].get("warnings"))
     assert any("linehaul" in warning.lower() for warning in warnings)
     # It is a note, not a blocker: the invoice can still be audited.
     assert not [i for i in result.file_issues if i.blocking]

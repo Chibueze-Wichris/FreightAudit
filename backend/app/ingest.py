@@ -428,10 +428,7 @@ def _read_pdf(result: IngestionResult, content: bytes) -> None:
                 "pdf_not_extracted",
                 f"PDF text was readable but no invoice fields could be extracted ({reason}).",
                 blocking=True,
-                hints=[
-                    "Configure OPENROUTER_API_KEY or GEMINI_API_KEY to extract invoice fields from PDFs.",
-                    "Or export the same invoices as CSV/XLSX and upload that instead.",
-                ],
+                hints=llm.failure_hints(reason),
             )
         )
 
